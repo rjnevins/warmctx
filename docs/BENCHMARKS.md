@@ -135,6 +135,37 @@ A separate bug was caught while validating streaming TTFT: the relay originally 
 TTFT ≈ full wall time. It now uses `read1(8192)`, restoring true token-by-token streaming; the TTFT
 column above reflects the fixed behavior. This is why TTFT differs from wall time in the tables.
 
+## Attempted ~195K-token run on Mac48 (did not complete)
+
+On 2026-12-20 we tried a 200K-class run on Mac48 (`MMs-Mac-mini.local`: Apple M4 Pro, 12 cores,
+51.5 GB unified memory, 33 GB free disk). Mac48's normal `qwen4-35b-q5` service was left resident
+(14+ GB RSS, 245K context, q8 KV); our test added a second llama-server (build 12969) with
+Qwen3-VL-4B Q4_K_M, `--ctx 204800`, `q4_0` K/V, one slot, `--cache-ram 0`. The benchmark used
+`--chunks 4000,30 --sessions 2 --repeat 1` (session S1 ≈194.5K prompt tokens, S2 ≈1.2K) so one
+large session could be evicted and restored.
+
+**Result: no valid data.** At about 38.9K of S1's prompt (~20%) llama-server logged
+`Compute error` and cancelled the task. Before the failure, prefill speed fell from ~488 tok/s to
+~231 tok/s; Mac48's swap file grew from ~1.5 GB to 8.8 GB of 10 GB and free disk dropped from 32 GB
+to 24 GB. The WarmCtx proxy held the error stream waiting on the dead upstream until the client
+timeout. The client never received a completed turn, so no numbers are reported.
+
+Cleanup and recovery:
+
+- Stopped the WarmCtx proxy, its llama-server child, and the benchmark client; removed
+  `/Users/mm/warmctx-bench` (model copy, cache, logs, source; 2.3 GB), returning disk to 33 GB.
+- The test's compute failure had left qwen4's existing Metal backend in an error state: the process
+  still answered `/health` with ok, but a real completion returned `Compute error.` We unloaded
+  `qwen4-35b-q5` through llama-swap (`POST /api/models/unload/qwen4-35b-q5`) and reloaded it with a
+  request. Verified afterwards: llama-swap `/running` reports `qwen4-35b-q5 ready`, and a fresh
+  completion returned `ready` (14 completion tokens).
+
+**Lesson:** on a 48 GB Mac with qwen4 resident, a 200K `q4_0`-KV second model does not fit reliably.
+A 200K benchmark needs either a larger unified-memory host (128 GB class) or a coordinated window
+with the resident service unloaded and restored afterward. The benchmark harness now supports
+per-session chunk counts (`--chunks 4000,30`), so that rerun is a single command when such a window
+exists.
+
 ## Caveats
 
 - **Single host, single run per configuration.** No confidence intervals; Apple M4 prompt processing
@@ -150,9 +181,11 @@ column above reflects the fixed behavior. This is why TTFT differs from wall tim
   cheaper restores and more sessions per GB.
 - **Single slot.** These runs test explicit park/restore switching, not concurrent multi-slot
   decoding (covered by unit tests with a fake server, not benchmarked on GPU here).
-- **Not tested at 200K contexts.** At this model's KV size, 200K tokens would be ~27 GB per
-  snapshot. Prefill would be minutes; restore would be tens of seconds of I/O, not 1.2 s. The
-  speedup direction should hold, but do not quote 25× at 200K without measuring.
+- **Not tested at 200K contexts.** The Mac48 ~195K attempt above did not complete (Metal compute
+  error under memory pressure alongside a resident 35B model). At this model's F16 KV size, 200K
+  tokens would be ~27 GB per snapshot; at q4_0 KV it was still too much for the 48 GB host with
+  qwen4 resident. Prefill would be minutes; restore would be I/O-bound. Do not quote 25× at 200K
+  without measuring on a host with enough memory.
 - **Not a correctness or quality benchmark.** Temperature is 0 and replies are checked to be
   non-empty; WarmCtx verifies token reuse counts, not answer quality. llama.cpp prompt caching can
   change logits slightly relative to a cold prefill (batch-size rounding), as documented by
@@ -168,6 +201,10 @@ python3 -m warmctx serve --model /path/to/model.gguf --ctx 12288 --slots 1 --por
 python3 scripts/bench_sessions.py --url http://127.0.0.1:8737 \
   --sessions 3 --chunks 180 --repeat 2 --max-tokens 8 \
   --out bench-results.json
+
+# Per-session prompt sizes (e.g. one ~195K session + one small session):
+python3 scripts/bench_sessions.py --url http://127.0.0.1:8737 \
+  --sessions 2 --chunks 4000,30 --repeat 1 --max-tokens 8
 
 # Check verification and restore stats
 python3 -m warmctx stats --url http://127.0.0.1:8737

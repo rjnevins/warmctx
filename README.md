@@ -109,11 +109,14 @@ python3 scripts/bench_sessions.py \
 Full methodology, a second smaller data point, raw turn data, and the honest limits are in
 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
-> **What about 200K contexts?** The mechanism is the same, but we have not measured 200K sessions
-> here: at ~134 KB/token for this model, one 200K snapshot is ~27 GB, so three sessions would need
-> ~80 GB of disk and restore would be I/O-bound rather than instant. Prefill compute grows much
-> faster than snapshot read cost, so the gap should widen, but treat that as a hypothesis until you
-> run `scripts/bench_sessions.py` on your hardware and model. Please post your numbers.
+> **What about 200K contexts?** Not yet measured. At ~134 KB/token for this model with F16 KV, one
+> 200K snapshot is ~27 GB, so three sessions would need ~80 GB of disk and restore would be
+> I/O-bound rather than instant. We attempted a ~195K-token run on Mac48 with q4_0 KV, but it hit a
+> Metal compute error under memory pressure while qwen4 was resident; the attempt and cleanup are
+> recorded honestly in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md). Prefill compute grows much faster
+> than snapshot read cost, so the gap should widen on a host with enough memory. Run
+> `scripts/bench_sessions.py` on your hardware (it now supports per-session chunk counts) and post
+> your numbers.
 
 ---
 
@@ -366,7 +369,9 @@ See [`SECURITY.md`](SECURITY.md) for reporting vulnerabilities.
 - No authentication/authorization and no multi-tenant isolation: it is a single-user local tool.
 - Saving happens after response delivery; if a client sends the next request on the same slot
   before the previous save finishes, that request waits for the save.
-- We have not yet benchmarked 200K-token sessions; the benchmark harness is included so you can.
+- 200K-token sessions are not yet benchmarked. Our ~195K attempt on a 48 GB Mac48 failed under
+  memory pressure while qwen4 was resident; see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md). The
+  benchmark harness is included so you can run it on a larger host or a dedicated window.
 
 ---
 
