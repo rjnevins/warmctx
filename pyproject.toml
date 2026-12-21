@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "warmctx"
+version = "0.1.0"
+description = "Multi-session context caching for local LLM inference: a session-aware KV cache supervisor for llama-server."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Richard Nevins", email = "199857673+rjnevins@users.noreply.github.com" }]
+keywords = ["llm", "llama.cpp", "kv-cache", "prompt-caching", "local-llm", "coding-agents"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: System :: Systems Administration",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["ruff>=0.6"]
+
+[project.scripts]
+warmctx = "warmctx.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/rjnevins/warmctx"
+Repository = "https://github.com/rjnevins/warmctx"
+Issues = "https://github.com/rjnevins/warmctx/issues"
+
+[tool.setuptools]
+packages = ["warmctx"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]

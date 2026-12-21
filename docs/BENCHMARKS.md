@@ -1,0 +1,178 @@
+# Benchmarks
+
+All numbers here were measured on the repository author's Mac16 host on 2026-12-20 with WarmCtx
+v0.1.0. They are single runs unless noted, not a multi-host study. Raw turn data is included below
+so you can judge the variance yourself.
+
+## Environment
+
+| | |
+|---|---|
+| Host | Apple M4, 16 GB unified memory (`Mac16`) |
+| OS | macOS 27.2.1 (build 26B131) |
+| Engine | llama-server 1.2.0, build 13368, commit `7b923e60a` (Homebrew) |
+| Model | Qwen3-VL-4B-Instruct Q4_K_M, 2.3 GB, text-only invocation (`--no-mmproj`) |
+| Proxy | WarmCtx v0.1.0, zero dependencies, Python 3.12.16 |
+| Mode | managed, one slot, `--cache-ram 0`, `--no-kv-unified`, `--slot-save-path <cache>/engine` |
+| Generation | streaming, `max_tokens=8`, `temperature=0` |
+| Load | one benchmark at a time; other unrelated llama-server processes were running on the host during the 8K run (no inference on them), and the 16K attempt described below was affected by unified-memory pressure |
+
+## What is measured
+
+`scripts/bench_sessions.py` creates three independent sessions with unique system prompts and
+long synthetic handbooks. It runs each session's **first turn** cold, then two **follow-up rounds**
+across all three sessions. With one slot, every follow-up switches away from the previous session,
+so the proxy must park/restore the target session's snapshot.
+
+- **Cold**: first turn of each session (`plan=cold`, `expected=0`).
+- **Warm**: six follow-up turns (`plan=restore` for all of them in these runs).
+- **TTFT**: time from sending the HTTP request to the first non-empty content delta in the SSE
+  stream, as seen by the client.
+- **Wall**: time until the SSE `[DONE]` marker is consumed by the client.
+- **Cached** / **prompt tokens**: from llama-server's final SSE `timings` chunk (`cache_n`,
+  `prompt_n`, with total = `cache_n + prompt_n` when `usage` is absent for streams).
+- WarmCtx never waits for the snapshot save before sending `[DONE]`; client wall time therefore
+  measures probe + restore + prefill + decode, not the post-response save (which is measured on the
+  proxy side).
+
+## Result 1 — ~8.7K-token sessions (main result)
+
+Command:
+
+```bash
+python3 -m warmctx serve \
+  --model ~/Models/Qwen3-VL-4B-Instruct-GGUF/Qwen3-VL-4B-Instruct-Q4_K_M.gguf \
+  --ctx 12288 --slots 1 --port 18750 --upstream-port 18751 \
+  --cache-dir /tmp/warmctx-bench4 --max-cache-gb 10
+
+python3 scripts/bench_sessions.py \
+  --url http://127.0.0.1:18750 --sessions 3 --chunks 180 --repeat 2 \
+  --max-tokens 8 --out bench4-results.json
+```
+
+### Summary
+
+| Phase | Requests | Median prompt tokens | Median cached tokens | Median TTFT | Median wall |
+|---|---:|---:|---:|---:|---:|
+| Cold first turn | 3 | 8,687 | 7 (opportunistic) | 30,778.5 ms | 31,073.1 ms |
+| Warm return (`restore`) | 6 | 8,725 | 8,705.5 (**99.8%**) | 1,238.4 ms | 1,345.7 ms |
+
+- **TTFT speedup: 24.9×.** **Wall speedup: 23.1×.**
+- Plans: cold 3, restore 6. No `live` or `shared` plans were exercised by this sequential benchmark.
+- WarmCtx `/warmctx/stats` after the run: **6 verified hits, 0 partial, 0 ineffective restores,
+  3 misses**, 0 unverified, 9 completed requests.
+- Tokens: 77,322 prompt, 51,519 reused, 25,803 computed.
+- Timings: prefill total 91.92 s; six restores 2.87 s total (avg **479 ms**); nine saves 3.77 s
+  total (post-response, not on the client's clock).
+- Snapshots: 3.6 GB reported for three sessions (3.5 GiB `du`), ~134 KB/token for this model.
+- The proxy's "estimated saved" metric for the whole run is 168.97 s of prompt wait (2.84×
+  prompt speedup against the observed cold baseline). That aggregate includes the three cold
+  requests in the denominator; the per-warm-request median speedups above are the more direct
+  measure.
+- Raw results: [`results/bench4-results.json`](results/bench4-results.json).
+
+### Per-turn data
+
+| Turn | Phase | Plan | Wall (ms) | TTFT (ms) | Prompt tokens | Cached | Expected (`cache_n` plan) | Computed (`prompt_n`) | Engine `prompt_ms` |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| S1 | cold | cold | 25,955 | 25,556 | 7,785 | 0 | 0 | 7,785 | 25,540 |
+| S2 | cold | cold | 31,073 | 30,778 | 8,687 | 7 | 0 | 8,680 | 30,321 |
+| S3 | cold | cold | 35,852 | 35,555 | 9,229 | 7 | 0 | 9,222 | 34,887 |
+| S1 | warm 1 | restore | 1,344 | 1,260 | 7,808 | 7,789 | 7,785 | 19 | 195 |
+| S2 | warm 1 | restore | 1,237 | 1,106 | 8,714 | 8,694 | 8,687 | 20 | 153 |
+| S3 | warm 1 | restore | 1,348 | 1,216 | 9,256 | 9,236 | 9,229 | 20 | 176 |
+| S1 | warm 2 | restore | 1,299 | 1,213 | 7,829 | 7,810 | 7,808 | 19 | 199 |
+| S2 | warm 2 | restore | 1,411 | 1,274 | 8,736 | 8,717 | 8,714 | 19 | 214 |
+| S3 | warm 2 | restore | 1,618 | 1,480 | 9,278 | 9,259 | 9,256 | 19 | 231 |
+
+In every warm turn, actual cached tokens exceeded the stored prompt-prefix expectation by the
+generated reply tokens plus a few template tokens, as expected: `cache_n` is at least `expected`.
+A warm turn computes only 19–20 prompt tokens (the new follow-up message + template tokens).
+
+## Result 2 — ~5.6K-token sessions (earlier run)
+
+Same host, engine, and model, but `--ctx 8192`, `--chunks 120`, `--sessions 3`, `--repeat 2`, also
+through a managed one-slot proxy (with several unrelated model servers resident on the host, though
+not generating). Raw values:
+
+| Turn | Phase | Plan | Wall (ms) | TTFT (ms) | Prompt tokens | Cached | Expected | Computed |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| S1 | cold | cold | 15,128 | 14,960 | 5,025 | 0 | 0 | 5,025 |
+| S2 | cold | cold | 18,237 | 17,968 | 5,627 | 7 | 0 | 5,620 |
+| S3 | cold | cold | 20,094 | 19,828 | 5,989 | 7 | 0 | 5,982 |
+| S1 | warm 1 | restore | 1,023 | 947 | 5,048 | 5,029 | 5,025 | 19 |
+| S2 | warm 1 | restore | 926 | 808 | 5,653 | 5,634 | 5,627 | 19 |
+| S3 | warm 1 | restore | 1,046 | 923 | 6,016 | 5,996 | 5,989 | 20 |
+| S1 | warm 2 | restore | 902 | 820 | 5,069 | 5,050 | 5,048 | 19 |
+| S2 | warm 2 | restore | 1,042 | 906 | 5,675 | 5,656 | 5,653 | 19 |
+| S3 | warm 2 | restore | 1,029 | 915 | 6,038 | 6,019 | 6,016 | 19 |
+
+Summary: cold median wall 18,237 ms / TTFT 17,968 ms; warm median wall 1,026 ms / TTFT 911 ms;
+**17.8× wall, 19.7× TTFT, 99.7% cached**; 6 verified hits, 0 ineffective restores; 2.3 GB of
+snapshots; restore avg 397 ms. This data point shows the expected scaling: warm time grows with
+snapshot restore size (0.4 s → 0.48 s average) while cold prefill grows faster (18 s → 31 s
+median) as context tokens increase. Raw results:
+[`results/bench2-results.json`](results/bench2-results.json).
+
+## A failed larger attempt (and the fix it produced)
+
+An initial run with `--ctx 16384 --chunks 250` against the 16 GB host did not produce valid data.
+llama-server logged a Metal graph-compute failure during warmup, yet `/health` still returned
+green. The first request then produced an error stream and hung for ~300 s before returning.
+
+Two changes came out of that:
+
+1. Managed mode now runs a **1-token inference probe** after `/health` and fails startup with the
+   llama-server log tail if compute is broken. Merely checking `/health` is not enough on Metal
+   when unified memory is exhausted by other model servers.
+2. `scripts/bench_sessions.py` aborts on an empty/error stream instead of recording `None` values.
+
+The 16K-context failure is not counted as a result. If you run larger benchmarks, stop competing
+model servers first and keep the llama-server log.
+
+A separate bug was caught while validating streaming TTFT: the relay originally used
+`HTTPResponse.read(8192)`, which buffers small SSE streams until 8 KiB or EOF and made clients see
+TTFT ≈ full wall time. It now uses `read1(8192)`, restoring true token-by-token streaming; the TTFT
+column above reflects the fixed behavior. This is why TTFT differs from wall time in the tables.
+
+## Caveats
+
+- **Single host, single run per configuration.** No confidence intervals; Apple M4 prompt processing
+  speed can vary with thermal state and competing services. The two runs are consistent in shape,
+  not a statistical study.
+- **Warm OS page cache.** Snapshot restores read recently written files, so restore time reflects
+  page-cache/SSD behavior, not a cold reboot. A restore after reboot may be slower.
+- **Short answers.** `max_tokens=8` makes prefill dominate wall time, which is the point. With
+  500-token answers, decode time would dilute the end-to-end speedup even though prefill savings
+  are unchanged.
+- **This model has large KV snapshots.** ~134 KB/token is specific to Qwen3-VL-4B-Instruct with
+  F16 KV. Other architectures/quantizations differ substantially. Smaller KV per token means
+  cheaper restores and more sessions per GB.
+- **Single slot.** These runs test explicit park/restore switching, not concurrent multi-slot
+  decoding (covered by unit tests with a fake server, not benchmarked on GPU here).
+- **Not tested at 200K contexts.** At this model's KV size, 200K tokens would be ~27 GB per
+  snapshot. Prefill would be minutes; restore would be tens of seconds of I/O, not 1.2 s. The
+  speedup direction should hold, but do not quote 25× at 200K without measuring.
+- **Not a correctness or quality benchmark.** Temperature is 0 and replies are checked to be
+  non-empty; WarmCtx verifies token reuse counts, not answer quality. llama.cpp prompt caching can
+  change logits slightly relative to a cold prefill (batch-size rounding), as documented by
+  llama.cpp.
+
+## Running your own
+
+```bash
+# Start a managed proxy (adjust model path / context / slots)
+python3 -m warmctx serve --model /path/to/model.gguf --ctx 12288 --slots 1 --port 8737
+
+# In another shell
+python3 scripts/bench_sessions.py --url http://127.0.0.1:8737 \
+  --sessions 3 --chunks 180 --repeat 2 --max-tokens 8 \
+  --out bench-results.json
+
+# Check verification and restore stats
+python3 -m warmctx stats --url http://127.0.0.1:8737
+```
+
+Keep `docs` PRs coming with host, model, llama.cpp build, context size, `--slots`, snapshot sizes,
+and raw results. Reports for hybrid/recurrent models, sliding-window models, and 200K-class
+contexts are especially useful.

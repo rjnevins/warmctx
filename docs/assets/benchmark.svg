@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="410" viewBox="0 0 1000 410" role="img" aria-labelledby="title desc">
+  <title id="title">WarmCtx benchmark: 24.9x faster time to first token on warm session returns</title>
+  <desc id="desc">Cold first turns take 30.8 seconds to first token and 31.1 seconds wall time; warm returns take 1.24 seconds to first token and 1.35 seconds wall time.</desc>
+  <rect x="1" y="1" width="998" height="408" rx="18" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+  <text x="32" y="44" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="25" font-weight="700" fill="#0d1117">Returning to a parked session is 24.9× faster to first token</text>
+  <text x="32" y="70" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13.5" fill="#57606a">Client-observed latency · 3 independent sessions × ~8.7K tokens · 1 llama-server slot · median of 3 cold / 6 warm turns</text>
+
+  <text x="32" y="112" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="#0d1117">Time to first token</text>
+  <text x="968" y="112" text-anchor="end" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="16" font-weight="700" fill="#d97706">24.9× faster</text>
+
+  <text x="32" y="146" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13.5" fill="#24292f">Cold first turn (n=3)</text>
+  <rect x="200" y="126" width="640" height="30" rx="7" fill="#f6f8fa" stroke="#eaeef2"/>
+  <rect x="200" y="126" width="615.6" height="30" rx="7" fill="#1f6feb"/>
+  <text x="852" y="146" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" font-weight="700" fill="#0d1117">30.78 s</text>
+
+  <text x="32" y="190" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13.5" fill="#24292f">Warm return (n=6)</text>
+  <rect x="200" y="170" width="640" height="30" rx="7" fill="#f6f8fa" stroke="#eaeef2"/>
+  <rect x="200" y="170" width="24.8" height="30" rx="7" fill="#d97706"/>
+  <text x="852" y="190" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" font-weight="700" fill="#0d1117">1.24 s</text>
+
+  <text x="32" y="242" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="#0d1117">End-to-end wall time</text>
+  <text x="968" y="242" text-anchor="end" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="16" font-weight="700" fill="#d97706">23.1× faster</text>
+
+  <text x="32" y="276" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13.5" fill="#24292f">Cold first turn (n=3)</text>
+  <rect x="200" y="256" width="640" height="30" rx="7" fill="#f6f8fa" stroke="#eaeef2"/>
+  <rect x="200" y="256" width="621.5" height="30" rx="7" fill="#1f6feb"/>
+  <text x="852" y="276" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" font-weight="700" fill="#0d1117">31.07 s</text>
+
+  <text x="32" y="320" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="13.5" fill="#24292f">Warm return (n=6)</text>
+  <rect x="200" y="300" width="640" height="30" rx="7" fill="#f6f8fa" stroke="#eaeef2"/>
+  <rect x="200" y="300" width="26.9" height="30" rx="7" fill="#d97706"/>
+  <text x="852" y="320" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" font-weight="700" fill="#0d1117">1.35 s</text>
+
+  <line x1="32" y1="350" x2="968" y2="350" stroke="#eaeef2"/>
+  <text x="32" y="372" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" font-weight="600" fill="#1a7f37">6/6 warm restores verified against engine cache_n · 99.8% of prompt tokens reused · 0 ineffective restores · cold opportunistic reuse not counted as a hit</text>
+  <text x="32" y="393" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#57606a">Apple M4 · 16 GB unified memory · macOS 27.2.1 · llama.cpp 1.2.0 build 13368 · Qwen3-VL-4B-Instruct Q4_K_M · WarmCtx 0.1.0 · raw data in docs/results/bench4-results.json</text>
+</svg>

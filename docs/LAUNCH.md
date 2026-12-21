@@ -1,0 +1,135 @@
+# Launch drafts (X / LinkedIn)
+
+Drafts for Richard to edit and post. Numbers come from [`BENCHMARKS.md`](BENCHMARKS.md). The repo
+URL is <https://github.com/rjnevins/warmctx>. Add a screenshot/GIF of `warmctx stats` or the
+benchmark output if you have one; posts with a visual tend to do better.
+
+---
+
+## X thread
+
+**1/6**
+
+> "Once multi-session context caching works properly, the same weights feel like a whole new model."
+>
+> That line stuck with me. Jumping between long local coding sessions still means minutes of
+> re-prefill.
+>
+> So I started building WarmCtx: multi-session context caching for stock llama-server.
+>
+> Open source (MIT): https://github.com/rjnevins/warmctx
+
+**2/6**
+
+The problem isn't that local models are slow. It's that the KV cache for *this* session lives in
+*this* slot. Open another agent, subagent, or repo and the context you just spent minutes prefilling
+gets overwritten or silently recomputed.
+
+Existing single-slot cache proxies help. They don't schedule multiple sessions.
+
+**3/6**
+
+WarmCtx is an OpenAI-compatible proxy in front of unmodified llama-server:
+
+- active sessions stay on slots
+- parked sessions live on disk
+- returning sessions are restored by exact token prefix (including tool schemas)
+- a new session can reuse the deepest shared prefix from another parked session
+- busy slots queue; idle slots are LRU-evicted
+
+**4/6**
+
+The part I care most about: it doesn't trust the cache.
+
+WarmCtx reads llama-server's own `cache_n` after every response. A restore only counts as a hit if
+the engine actually skipped prefill. If a restore "succeeds" but re-prefills everything, it shows up
+as an *ineffective restore* — not a fake win.
+
+**5/6**
+
+First benchmark, measured on an M4 / 16 GB Mac:
+
+- 3 independent sessions, ~8.7K tokens each, 1 slot
+- Cold first turn: 30.8 s TTFT / 31.1 s wall (median)
+- Warm return to a parked session: 1.24 s TTFT / 1.35 s wall (median)
+- 24.9× faster TTFT, 23.1× faster wall
+- 99.8% of prompt tokens reused; 6/6 warm restores verified; 0 ineffective
+
+Full methodology + raw data: https://github.com/rjnevins/warmctx/blob/main/docs/BENCHMARKS.md
+
+**6/6**
+
+Honest limits:
+- I haven't measured a 200K session yet. At ~134 KB/token for this 4B model, one 200K snapshot is
+  ~27 GB. The benchmark script is in the repo; I'd love reports from bigger GPUs / unified-memory
+  boxes.
+- llama-server only right now (vLLM adapter is on the roadmap).
+
+If you run local agents and want to help test, break it, or sponsor the 200K + hybrid-model work,
+reply or DM. PRs/issues welcome.
+
+---
+
+## LinkedIn post
+
+I've been thinking about a line from an engineer on X:
+
+> "Once multi-session context caching works properly, the same weights feel like a whole new model.
+> I see an actual difference in my day to day when jumping between 200k context coding sessions and
+> getting an instant reply instead of minutes of prompt reprefill."
+
+That's the experience local AI should have — and it's mostly a systems problem, not a model problem.
+
+I started **WarmCtx**, an MIT-licensed project, to solve it for stock `llama-server`.
+
+**What it does**
+
+WarmCtx is an OpenAI-compatible supervisor that sits in front of local inference. It keeps several
+long coding sessions warm at once:
+
+- Active sessions stay on inference slots; parked sessions are snapshotted to disk.
+- Returning sessions are restored using the longest exact token-prefix match, including tool
+  schemas — not just message hashes.
+- A new session can borrow the deepest shared prefix from another parked session.
+- Busy slots queue, idle slots are evicted least-recently-used, and snapshots are cleaned up under
+  a disk budget.
+- Every restore is verified against llama-server's own `cache_n` counter. A restore that silently
+  re-prefills is reported as an ineffective restore, never as a cache hit.
+
+No engine fork, no client SDK, no Python dependencies. Run it in managed mode (it launches
+llama-server with known-good flags) or attach it to a server you already run.
+
+**First measured result**
+
+On an Apple M4 with 16 GB unified memory, running Qwen3-VL-4B-Instruct Q4 with three independent
+sessions of ~8,700 tokens each on a single slot:
+
+- Cold session, first turn: 30.8 s median time-to-first-token (31.1 s wall)
+- Warm return to a parked session: 1.24 s median TTFT (1.35 s wall)
+- 24.9× faster TTFT, 23.1× faster wall
+- 99.8% of prompt tokens reused; all 6 warm restores verified; 0 ineffective
+
+**What I'm honest about**
+
+A 200K-token session is still unmeasured. At this model's KV size, one 200K snapshot is roughly
+27 GB, and restore becomes I/O-bound rather than instant; prefill is still minutes, so the gap
+should widen, but I want real numbers from bigger hardware before claiming it. Hybrid and
+sliding-window models need their own validation. WarmCtx is v0.1 and llama-server-only today.
+
+**Why open source**
+
+The repo is public because this is infrastructure other people running local agents can use,
+benchmark, and tear apart. It's also a good way to show how I build: design tradeoffs, verification
+before claims, tests, and reproducible benchmarks.
+
+Repo + benchmark harness: https://github.com/rjnevins/warmctx
+
+**How you can help**
+
+- Run `scripts/bench_sessions.py` on your hardware (especially 128 GB+ unified memory, multi-GPU,
+  or hybrid models) and share the numbers.
+- Tell me what breaks with your agent harness (OpenCode, Claude Code, Codex, pi, Continue, custom).
+- If your team wants local coding agents to feel instant — or you'd like to sponsor the 200K and
+  vLLM work — I'd like to hear from you.
+
+#LocalAI #LLM #OpenSource #Inference #SystemsEngineering #AI
