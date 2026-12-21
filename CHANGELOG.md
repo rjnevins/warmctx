@@ -4,9 +4,16 @@ All notable changes to WarmCtx are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); versions use
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-20
+
+### Changed
+
+- Published to PyPI via Trusted Publishing; README now shows the PyPI badge and
+  `pipx install warmctx` / `uv tool install warmctx` instructions.
+
 ## [0.1.0] - 2026-12-20
 
-Initial public release.
+Initial public release. Published to PyPI via Trusted Publishing (`pip install warmctx`).
 
 ### Added
 

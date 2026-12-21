@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "warmctx"
-version = "0.1.0"
+version = "0.1.1"
 description = "Multi-session context caching for local LLM inference: a session-aware KV cache supervisor for llama-server."
 readme = "README.md"
 requires-python = ">=3.10"

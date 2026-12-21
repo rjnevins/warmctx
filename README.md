@@ -3,6 +3,7 @@
 **Multi-session context caching for local coding agents.**
 
 [![CI](https://github.com/rjnevins/warmctx/actions/workflows/ci.yml/badge.svg)](https://github.com/rjnevins/warmctx/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/warmctx.svg)](https://pypi.org/project/warmctx/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -121,13 +122,23 @@ Full methodology, a second smaller data point, raw turn data, and the honest lim
 Requires Python 3.10+ and a `llama-server` recent enough to expose `/props`, `/slots`,
 `/apply-template`, `/tokenize`, and slot save/restore. Tested with llama.cpp build 13368.
 
-### Managed mode (easiest)
+### Install
+
+```bash
+pipx install warmctx        # or: uv tool install warmctx
+```
+
+From a checkout instead:
 
 ```bash
 git clone https://github.com/rjnevins/warmctx.git
 cd warmctx
-python3 -m pip install -e .        # optional: gives you the `warmctx` command
+python3 -m pip install -e .
+```
 
+### Managed mode (easiest)
+
+```bash
 warmctx serve \
   --model ~/models/Qwen3-VL-4B-Instruct-Q4_K_M.gguf \
   --ctx 8192 \
@@ -361,7 +372,8 @@ Details and the design-space comparison: [`docs/PRIOR-ART.md`](docs/PRIOR-ART.md
 
 ## Roadmap
 
-- [ ] PyPI release (`pipx install warmctx`) and signed releases.
+- [x] PyPI release via Trusted Publishing (`pipx install warmctx`, v0.1.0) — signed release
+      artifacts/attestations still to add.
 - [ ] Auto-quarantine snapshots after repeated ineffective restores; surface low-yield engines in
       `doctor`.
 - [ ] Snapshot forking API + CLI (`warmctx fork <session> --at-token N`) and explicit branch ids.
