@@ -224,6 +224,61 @@ catches a backend that reports healthy but cannot execute a graph (observed on m
 VRAM/unified memory is exhausted by other model servers). SIGINT/SIGTERM stop the proxy, close the
 store, and terminate the child.
 
+## v0.2 additions
+
+### Quarantine after ineffective restores
+
+`finish` records each ineffective restore against the snapshot owner (`sessions.ineffective`). Once
+the count reaches `--quarantine-after` (default 2; 0 disables), the owner is quarantined under the
+scheduler lock:
+
+- its snapshot metadata is removed and the snapshot file is deleted (deferred if in flight);
+- `sessions.quarantined=1` is persisted with no snapshot file, so the state survives restarts;
+- the session remains usable on a live slot, but if the quarantined key itself was the restore
+  owner, `finish` skips saving a new snapshot and clears `dirty` so eviction does not re-park it;
+- `best_snapshot` never selects quarantined rows, and `_persist_slot` refuses to save them.
+
+Quarantined rows keep their keys/tokens/counters so `warmctx sessions` and `/warmctx/stats` can
+explain what happened. Purging the session removes the quarantine row; a new request with the same
+session id then starts a fresh record and may try caching again.
+
+### TTL and per-session caps
+
+- `_evict_expired_locked` runs at the start of every `acquire` (under the scheduler lock). It calls
+  `SessionStore.expire_older_than(now - ttl_seconds)` and deletes returned files with
+  `_safe_delete_locked`. If an expired snapshot belonged to a live slot, the slot is marked
+  `dirty=False` — TTL expiry must prevent `_park_live` from resurrecting the expired state when the
+  slot is reassigned. A later request on the live slot may create a fresh snapshot.
+- `--max-session-gb` is enforced after llama-server writes a snapshot: if the file exceeds the cap,
+  WarmCtx unlinks it, records a failed save, and lets the live slot keep serving. With the default
+  `0` there is no per-session cap. Oversize snapshots are retried after later turns (there is no
+  sticky oversize flag).
+
+### Forking
+
+`SlotScheduler.fork_session(source_key, new_session_id)` validates/normalizes the id, computes a
+new session key, and calls `SessionStore.fork_snapshot`. The store creates a hard link to the
+source snapshot under the new session's own `wc-*` filename (falling back to a byte copy when
+`os.link` is unsupported), copies the token-prefix metadata and counters, and inserts a separate
+row. Each row owns its own filename, so dropping or replacing one session never removes the other's
+data even when both names reference the same inode. Forks target a parked snapshot; a live-only
+session with no snapshot must finish a turn first. `POST /warmctx/sessions/<key>/fork` exposes it
+and `warmctx fork` resolves source key/prefix/session id client-side.
+
+### Prometheus metrics
+
+`GET /warmctx/metrics` renders Prometheus text from the same `Stats.report()`, session list and
+slot report used by `/warmctx/stats`. It is read-only and loopback-guarded like the other admin
+endpoints. Counter names end in `_total`; milliseconds are converted to seconds. The endpoint
+returns zeros before any requests, so a scrape is safe at startup.
+
+### SQLite schema v2
+
+Schema version 2 adds `sessions.quarantined INTEGER NOT NULL DEFAULT 0`. Opening a version-1
+database runs `ALTER TABLE` and sets `PRAGMA user_version=2`; no data is rewritten. Quarantined rows
+without snapshot files are kept by `_load_index_locked` (v1 deleted any file-less row), and any
+stray file is removed by orphan reconciliation.
+
 ## Known design gaps
 
 - A live session always uses its own slot even if another parked snapshot has a longer prefix match

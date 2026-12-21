@@ -17,7 +17,8 @@ benchmark output if you have one; posts with a visual tend to do better.
 >
 > So I started building WarmCtx: multi-session context caching for stock llama-server.
 >
-> Open source (MIT): https://github.com/rjnevins/warmctx
+> Open source (MIT), now on PyPI: `pipx install warmctx`
+> https://github.com/rjnevins/warmctx
 
 **2/6**
 
@@ -36,6 +37,8 @@ WarmCtx is an OpenAI-compatible proxy in front of unmodified llama-server:
 - returning sessions are restored by exact token prefix (including tool schemas)
 - a new session can reuse the deepest shared prefix from another parked session
 - busy slots queue; idle slots are LRU-evicted
+- repeated ineffective restores auto-quarantine the session; snapshots support TTL, size caps, and forking
+- Prometheus metrics expose verified hits, ineffective restores, tokens, and slot/session state
 
 **4/6**
 
@@ -98,6 +101,8 @@ long coding sessions warm at once:
 
 No engine fork, no client SDK, no Python dependencies. Run it in managed mode (it launches
 llama-server with known-good flags) or attach it to a server you already run.
+
+Install from PyPI: `pipx install warmctx` (or `uv tool install warmctx`).
 
 **First measured result**
 

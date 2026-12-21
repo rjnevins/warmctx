@@ -144,7 +144,27 @@ restores copy state from disk rather than pinning shared blocks in GPU memory. F
 single-user hardware, disk snapshots are a good fit; for high-throughput multi-GPU serving, engine-
 native caches and schedulers will win.
 
-## What WarmCtx adds (v0.1)
+## December 2026 upstream update (Graphify pass)
+
+The initial scoping above was followed by an AST-only Graphify pass over pinned checkouts of
+llama.cpp (`6a72ead`, 2026-12-20 main) and vLLM (`v0.35.0`, commit `4cc0dd4`). The detailed
+findings and build recommendations are in
+[`UPSTREAM-INTEGRATION.md`](UPSTREAM-INTEGRATION.md); the short version:
+
+- **llama.cpp** now has an in-tree prompt cache/slot scheduler (`server-slot-sched.{cpp,h}`), RAM and
+  disk prompt caching (`--cache-ram`, `--cache-disk`), checkpoints for hybrid/SWA models, donor
+  sharing from busy slots, and raw `/slots` save/restore. What it still lacks for external
+  supervisors is capability discovery (`/props` does not expose the slot-save directory or cache
+  configuration) and a session-owned park/restore contract with verification. WarmCtx should keep
+  its explicit verified snapshot path and propose a small `/props` capability addition upstream.
+- **vLLM** already has stable `session_id` (body, `X-Session-ID`, or `vllm_xargs`), `session_id` on
+  KV-cache events, ZMQ KV events with replay, APC + `cache_salt`, per-request cached-token details,
+  and built-in CPU/filesystem/GPUDirect offloading through `OffloadingConnector` /
+  `TieringOffloadingSpec` / `FSOffloadingSpec`. A custom KV connector would duplicate engine
+  functionality; the remaining opportunity is an **external admission/verification policy sidecar**
+  (the space `cache-aware-vllm-proxy` already occupies), not another connector.
+
+## What WarmCtx adds (v0.2)
 
 Relative to the public projects above, WarmCtx's combination is:
 
@@ -160,7 +180,9 @@ Relative to the public projects above, WarmCtx's combination is:
    with live-slot dirty marking, in-flight-aware file deletion, orphan reconciliation, queue
    timeout, admin/purge endpoints, managed-mode lifecycle and startup inference probe, zero
    runtime dependencies.
-6. **A reproducible multi-session benchmark** (`scripts/bench_sessions.py`) with raw turn JSON
+6. **v0.2 lifecycle controls**: auto-quarantine after repeated ineffective restores, TTL expiry,
+   per-session size caps, snapshot forking (hard-link or copy), and a Prometheus metrics endpoint.
+7. **A reproducible multi-session benchmark** (`scripts/bench_sessions.py`) with raw turn JSON
    checked into `docs/results/`.
 
 Some of these exist individually elsewhere (e.g. token-level matching is on hearth's roadmap;

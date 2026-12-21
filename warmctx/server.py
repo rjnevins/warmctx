@@ -16,7 +16,14 @@ from . import __version__
 from .config import ServeConfig, engine_fingerprint
 from .metrics import Stats
 from .prompt import derive_session, is_multimodal, probe_payload
-from .scheduler import BusyError, Lease, QueueTimeout, SlotScheduler
+from .scheduler import (
+    BusyError,
+    ConflictError,
+    Lease,
+    NotFoundError,
+    QueueTimeout,
+    SlotScheduler,
+)
 from .store import SessionStore
 from .upstream import Upstream, UpstreamError
 
@@ -226,6 +233,9 @@ def build_state(
         slots_info,
         min_match_tokens=config.min_match_tokens,
         queue_timeout=config.queue_timeout,
+        quarantine_after=config.quarantine_after,
+        ttl_seconds=config.ttl_seconds,
+        max_session_bytes=config.max_session_bytes,
         logger=log,
     )
     try:
@@ -448,6 +458,8 @@ class WarmCtxHandler(BaseHTTPRequestHandler):
             self._admin_stats()
         elif path == "/warmctx/sessions":
             self._admin_sessions()
+        elif path == "/warmctx/metrics":
+            self._admin_metrics()
         else:
             self._passthrough("GET")
 
@@ -457,6 +469,9 @@ class WarmCtxHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path in CHAT_PATHS:
             self._handle_chat()
+            return
+        if path.startswith("/warmctx/sessions/") and path.endswith("/fork"):
+            self._admin_fork()
             return
         try:
             body = self._read_body()
@@ -553,6 +568,7 @@ class WarmCtxHandler(BaseHTTPRequestHandler):
                     "prompt_tokens": live.get("live_prompt_tokens", 0),
                     "snapshot_file": None,
                     "snapshot_bytes": 0,
+                    "quarantined": False,
                     "live_slot": live["id"],
                     "live_busy": bool(live["busy"]),
                     "last_used_at": live.get("last_used_at"),
@@ -568,6 +584,50 @@ class WarmCtxHandler(BaseHTTPRequestHandler):
                 "max_bytes": st.store.max_bytes,
             },
         )
+
+    def _admin_fork(self) -> None:
+        path = urlsplit(self.path).path
+        prefix = "/warmctx/sessions/"
+        key = unquote(path[len(prefix) : -len("/fork")]).strip("/")
+        if not key:
+            self._send_json(404, {"error": {"message": "missing session key", "type": "not_found"}})
+            return
+        try:
+            body = self._read_body()
+        except (BadRequest, PayloadTooLarge) as exc:
+            self._send_body_error(exc)
+            return
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            payload = None
+        if not isinstance(payload, dict) or not isinstance(payload.get("session_id"), str):
+            self._send_json(
+                400,
+                {
+                    "error": {
+                        "message": "JSON body with a non-empty 'session_id' is required",
+                        "type": "invalid_request_error",
+                    }
+                },
+            )
+            return
+        try:
+            result = self.state.scheduler.fork_session(key, payload["session_id"])
+        except NotFoundError as exc:
+            self._send_json(404, {"error": {"message": str(exc), "type": "not_found"}})
+        except (ConflictError, ValueError) as exc:
+            self._send_json(409 if isinstance(exc, ConflictError) else 400, {"error": {"message": str(exc), "type": "conflict" if isinstance(exc, ConflictError) else "invalid_request_error"}})
+        else:
+            self._send_json(201, result)
+
+    def _admin_metrics(self) -> None:
+        st = self.state
+        report = st.stats.report()
+        sessions = st.store.list_dicts()
+        slots = st.scheduler.slots_report()
+        text = render_prometheus(report, sessions, slots)
+        self._send_bytes(200, text.encode("utf-8"), "text/plain; version=0.0.4; charset=utf-8")
 
     # -- chat handling ----------------------------------------------------
 
@@ -868,6 +928,170 @@ class WarmCtxHandler(BaseHTTPRequestHandler):
             outcome.wall_ms,
             None if outcome.ttft_ms is None else round(outcome.ttft_ms, 1),
         )
+
+
+def render_prometheus(
+    report: dict[str, Any],
+    sessions: list[dict[str, Any]],
+    slots: list[dict[str, Any]],
+) -> str:
+    lines: list[str] = []
+
+    def metric(name: str, help_text: str, kind: str, samples: list[tuple[str, Any]]) -> None:
+        lines.append(f"# HELP {name} {help_text}")
+        lines.append(f"# TYPE {name} {kind}")
+        for labels, value in samples:
+            if labels:
+                lines.append(f"{name}{{{labels}}} {value}")
+            else:
+                lines.append(f"{name} {value}")
+
+    def seconds(ms: Any) -> float:
+        return round(float(ms or 0.0) / 1000.0, 6)
+
+    metric(
+        "warmctx_requests_total",
+        "Chat requests handled by WarmCtx, by status.",
+        "counter",
+        [
+            ('status="completed"', report.get("completed", 0)),
+            ('status="aborted"', report.get("aborted", 0)),
+            ('status="error"', report.get("errors", 0)),
+        ],
+    )
+    metric(
+        "warmctx_verified_hits_total",
+        "Requests whose restored/live reuse was verified from engine timings.",
+        "counter",
+        [("", report.get("verified_hits", 0))],
+    )
+    metric(
+        "warmctx_partial_hits_total",
+        "Requests with expected reuse that did not reach the verification bar.",
+        "counter",
+        [("", report.get("partial_hits", 0))],
+    )
+    metric(
+        "warmctx_misses_total",
+        "Completed requests with no expected prefix reuse.",
+        "counter",
+        [("", report.get("misses", 0))],
+    )
+    metric(
+        "warmctx_ineffective_restores_total",
+        "Restores that returned success but did not actually skip prefill.",
+        "counter",
+        [("", report.get("ineffective_restores", 0))],
+    )
+    metric(
+        "warmctx_quarantines_total",
+        "Sessions quarantined after repeated ineffective restores.",
+        "counter",
+        [("", report.get("quarantines", 0))],
+    )
+    metric(
+        "warmctx_forks_total",
+        "Snapshots forked into new sessions.",
+        "counter",
+        [("", report.get("forks", 0))],
+    )
+    metric(
+        "warmctx_prompt_tokens_total",
+        "Prompt tokens observed across completed requests.",
+        "counter",
+        [("", report.get("prompt_tokens", 0))],
+    )
+    metric(
+        "warmctx_reused_tokens_total",
+        "Prompt tokens reported as reused from cache.",
+        "counter",
+        [("", report.get("reused_tokens", 0))],
+    )
+    metric(
+        "warmctx_computed_tokens_total",
+        "Prompt tokens actually prefilled.",
+        "counter",
+        [("", report.get("computed_tokens", 0))],
+    )
+    metric(
+        "warmctx_prefill_seconds_total",
+        "Engine-reported prompt prefill time.",
+        "counter",
+        [("", seconds(report.get("prefill_ms")))],
+    )
+    metric(
+        "warmctx_restore_seconds_total",
+        "Time spent restoring slot snapshots.",
+        "counter",
+        [("", seconds(report.get("restore_ms")))],
+    )
+    metric(
+        "warmctx_restores_total",
+        "Snapshot restore attempts.",
+        "counter",
+        [("", report.get("restore_count", 0))],
+    )
+    metric(
+        "warmctx_snapshots_saved_total",
+        "Successful snapshot saves.",
+        "counter",
+        [("", report.get("snapshots_saved", 0))],
+    )
+    metric(
+        "warmctx_snapshots_failed_total",
+        "Failed snapshot saves.",
+        "counter",
+        [("", report.get("snapshots_failed", 0))],
+    )
+    metric(
+        "warmctx_evictions_total",
+        "Snapshots removed by the disk LRU budget.",
+        "counter",
+        [("", report.get("evictions", 0))],
+    )
+    metric(
+        "warmctx_expirations_total",
+        "Snapshots removed by the TTL.",
+        "counter",
+        [("", report.get("expirations", 0))],
+    )
+    metric(
+        "warmctx_slot_waits_total",
+        "Requests that had to wait for a slot.",
+        "counter",
+        [("", report.get("slot_waits", 0))],
+    )
+    metric(
+        "warmctx_sessions",
+        "Sessions currently indexed by WarmCtx, by state.",
+        "gauge",
+        [
+            ('state="parked"', sum(1 for s in sessions if s.get("snapshot_file"))),
+            ('state="quarantined"', sum(1 for s in sessions if s.get("quarantined"))),
+        ],
+    )
+    metric(
+        "warmctx_disk_bytes",
+        "Bytes occupied by WarmCtx snapshots.",
+        "gauge",
+        [("", sum(int(s.get("snapshot_bytes") or 0) for s in sessions))],
+    )
+    metric(
+        "warmctx_slots",
+        "Inference slots known to WarmCtx, by busy state.",
+        "gauge",
+        [
+            ('state="busy"', sum(1 for s in slots if s.get("busy"))),
+            ('state="idle"', sum(1 for s in slots if not s.get("busy"))),
+        ],
+    )
+    metric(
+        "warmctx_estimated_saved_seconds",
+        "Estimated prompt wait saved, derived from the cold prefill baseline.",
+        "gauge",
+        [("", seconds(report.get("est_ms_saved")))],
+    )
+    return "\n".join(lines) + "\n"
 
 
 def make_server(host: str, port: int, state: WarmCtxState) -> WarmCtxServer:

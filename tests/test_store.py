@@ -111,6 +111,97 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(order2, ["c" * 32])
         store.close()
 
+    def test_quarantine_drops_file_and_persists_across_reopen(self):
+        store = self._store()
+        self._snapshot(store, "a" * 32, list(range(100)), 1.0)
+        self.assertEqual(store.record_ineffective("a" * 32), 1)
+        old = store.quarantine("a" * 32, expected_file=store.get("a" * 32).snapshot_file)
+        self.assertIsNotNone(old)
+        (self.engine / old).unlink()  # the scheduler deletes the returned file
+        self.assertFalse((self.engine / old).exists())
+        rec = store.get("a" * 32)
+        self.assertTrue(rec.quarantined)
+        self.assertIsNone(rec.snapshot_file)
+        self.assertEqual(store.total_bytes(), 0)
+        self.assertIsNone(store.best_snapshot(array("I", list(range(100))), 64))
+        with self.assertRaises(ValueError):
+            self._snapshot(store, "a" * 32, list(range(100)), 2.0)
+        store.close()
+
+        reopened = self._store()
+        rec2 = reopened.get("a" * 32)
+        self.assertIsNotNone(rec2)
+        self.assertTrue(rec2.quarantined)
+        self.assertIsNone(rec2.snapshot_file)
+        self.assertEqual(rec2.ineffective, 1)
+        self.assertEqual(reopened.list_dicts()[0]["quarantined"], True)
+        reopened.close()
+
+    def test_fork_snapshot_is_independent_link_or_copy(self):
+        store = self._store()
+        self._snapshot(store, "a" * 32, list(range(100)), 1.0)
+        source = store.get("a" * 32)
+        forked = store.fork_snapshot("a" * 32, "b" * 32, "fork-b", now=2.0)
+        self.assertEqual(forked.session_id, "fork-b")
+        self.assertEqual(list(forked.tokens), list(source.tokens))
+        self.assertNotEqual(forked.snapshot_file, source.snapshot_file)
+        self.assertEqual(
+            (self.engine / forked.snapshot_file).read_bytes(),
+            (self.engine / source.snapshot_file).read_bytes(),
+        )
+        with self.assertRaises(FileExistsError):
+            store.fork_snapshot("a" * 32, "b" * 32, "fork-b")
+        with self.assertRaises(LookupError):
+            store.fork_snapshot("c" * 32, "d" * 32, "fork-d")
+        # Dropping the source must leave the fork readable.
+        removed = store.remove("a" * 32)
+        (self.engine / removed.snapshot_file).unlink()
+        self.assertTrue((self.engine / forked.snapshot_file).is_file())
+        cand = store.best_snapshot(array("I", list(range(100))), 64)
+        self.assertEqual(cand.key, "b" * 32)
+        store.close()
+
+    def test_expire_older_than(self):
+        store = self._store()
+        self._snapshot(store, "a" * 32, list(range(100)), 1.0)
+        self._snapshot(store, "b" * 32, list(range(100)), 10.0)
+        expired = store.expire_older_than(5.0)
+        self.assertEqual([r.key for r in expired], ["a" * 32])
+        self.assertIsNone(store.get("a" * 32))
+        self.assertIsNotNone(store.get("b" * 32))
+        self.assertEqual(store.expire_older_than(20.0, exclude_keys={"b" * 32}), [])
+        store.close()
+
+    def test_migrates_v1_database(self):
+        import sqlite3
+
+        db = self.cache / "warmctx.sqlite3"
+        self.cache.mkdir(parents=True)
+        conn = sqlite3.connect(db)
+        conn.executescript(
+            """
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE sessions (
+                key TEXT PRIMARY KEY, session_id TEXT NOT NULL, tokens BLOB NOT NULL,
+                n_msgs INTEGER NOT NULL, snapshot_file TEXT,
+                snapshot_tokens INTEGER NOT NULL DEFAULT 0,
+                snapshot_bytes INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL, updated_at REAL NOT NULL,
+                last_used_at REAL NOT NULL, restores INTEGER NOT NULL DEFAULT 0,
+                ineffective INTEGER NOT NULL DEFAULT 0
+            );
+            PRAGMA user_version=1;
+            """
+        )
+        conn.commit()
+        conn.close()
+        store = self._store()
+        version = store.conn.execute("PRAGMA user_version").fetchone()[0]
+        self.assertEqual(version, 2)
+        cols = [r["name"] for r in store.conn.execute("PRAGMA table_info(sessions)")]
+        self.assertIn("quarantined", cols)
+        store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

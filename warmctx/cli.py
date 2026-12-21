@@ -197,6 +197,9 @@ def cmd_serve(args) -> int:
         upstream_api_key=None if managed else _upstream_api_key(args),
         reset_slots=not args.no_reset_slots,
         token_probe=not args.no_token_probe,
+        quarantine_after=args.quarantine_after,
+        ttl_hours=args.ttl_hours,
+        max_session_gb=args.max_session_gb,
     )
 
     child: subprocess.Popen | None = None
@@ -366,6 +369,67 @@ def _get_json(url: str, timeout: float = 15.0):
         return json.load(resp)
 
 
+def _post_json(url: str, payload: dict, timeout: float = 30.0):
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Accept": "application/json", "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.load(resp)
+
+
+def cmd_fork(args) -> int:
+    base = _normalize_proxy_url(args.url)
+    try:
+        data = _get_json(base + "/warmctx/sessions")
+    except (OSError, urllib.error.URLError, ValueError) as exc:
+        print(f"warmctx: could not fetch sessions from {base}: {exc}", file=sys.stderr)
+        return 1
+    sessions = data.get("sessions") or []
+    matches = [
+        s
+        for s in sessions
+        if s.get("key") == args.source
+        or str(s.get("key") or "").startswith(args.source)
+        or s.get("session_id") == args.source
+    ]
+    if not matches:
+        print(f"warmctx: no session matches {args.source!r}", file=sys.stderr)
+        return 1
+    if len({s["key"] for s in matches}) > 1:
+        keys = ", ".join(str(s["key"])[:12] for s in matches[:6])
+        print(f"warmctx: {args.source!r} is ambiguous; matches: {keys}", file=sys.stderr)
+        return 1
+    source = matches[0]
+    new_session_id = args.to or f"{source.get('session_id') or 'fork'}-fork-{int(time.time())}"
+    try:
+        result = _post_json(
+            f"{base}/warmctx/sessions/{source['key']}/fork",
+            {"session_id": new_session_id},
+        )
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")
+        try:
+            detail = json.loads(detail).get("error", {}).get("message", detail)
+        except ValueError:
+            pass
+        print(f"warmctx: fork failed ({exc.code}): {detail}", file=sys.stderr)
+        return 1
+    except (OSError, urllib.error.URLError, ValueError) as exc:
+        print(f"warmctx: fork request failed: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(
+            f"forked {str(source['key'])[:12]} -> {str(result['key'])[:12]} "
+            f"session={result['session_id']} prompt_tokens={result['prompt_tokens']}"
+        )
+    return 0
+
+
 def cmd_stats(args) -> int:
     base = _normalize_proxy_url(args.url)
     try:
@@ -437,7 +501,7 @@ def cmd_sessions(args) -> int:
         return 0
     now = time.time()
     print(
-        f"{'KEY':12s} {'SESSION':26s} {'SLOT':>4s} {'PROMPT':>9s} {'SNAP':>9s} "
+        f"{'KEY':12s} {'SESSION':26s} {'SLOT':>4s} {'Q':>1s} {'PROMPT':>9s} {'SNAP':>9s} "
         f"{'LAST USED':>10s} {'REST':>5s} {'INEFF':>5s}"
     )
     for item in sessions:
@@ -448,12 +512,13 @@ def cmd_sessions(args) -> int:
         slot = item.get("live_slot")
         slot_s = "-" if slot is None else f"{slot}{'*' if item.get('live_busy') else ''}"
         ago = now - (item.get("last_used_at") or now)
+        quarantined = "Q" if item.get("quarantined") else "-"
         print(
-            f"{key:12s} {sid:26s} {slot_s:>4s} {item.get('prompt_tokens', 0):>9,d} "
+            f"{key:12s} {sid:26s} {slot_s:>4s} {quarantined:>1s} {item.get('prompt_tokens', 0):>9,d} "
             f"{human_bytes(item.get('snapshot_bytes', 0)):>9s} {f'{max(0, ago):.0f}s ago':>10s} "
             f"{item.get('restores', 0):>5d} {item.get('ineffective_restores', 0):>5d}"
         )
-    print(f"\n{len(sessions)} session(s); * = processing on a slot")
+    print(f"\n{len(sessions)} session(s); * = processing on a slot; Q = quarantined")
     return 0
 
 
@@ -489,6 +554,12 @@ def build_parser() -> argparse.ArgumentParser:
                        help="must equal llama-server --slot-save-path (default: <cache-dir>/engine)")
     serve.add_argument("--max-cache-gb", type=float, default=20.0,
                        help="snapshot disk cap in GB, 0 = unlimited (default: 20)")
+    serve.add_argument("--max-session-gb", type=float, default=0.0,
+                       help="per-session snapshot cap in GB, 0 = unlimited (default: 0)")
+    serve.add_argument("--quarantine-after", type=int, default=2,
+                       help="ineffective restores before quarantining a session, 0 = disabled (default: 2)")
+    serve.add_argument("--ttl-hours", type=float, default=0.0,
+                       help="snapshot TTL in hours, 0 = disabled (default: 0)")
     serve.add_argument("--min-match-tokens", type=int, default=64,
                        help="minimum token-prefix match before restoring (default: 64)")
     serve.add_argument("--queue-timeout", type=float, default=600.0,
@@ -522,6 +593,12 @@ def build_parser() -> argparse.ArgumentParser:
     sessions.add_argument("--url", default="http://127.0.0.1:8737")
     sessions.add_argument("--json", action="store_true")
 
+    fork = sub.add_parser("fork", help="fork a parked session's snapshot into a new session id")
+    fork.add_argument("source", help="session key, unique key prefix, or session id")
+    fork.add_argument("--to", default=None, help="new session id (default: <source>-fork-<timestamp>)")
+    fork.add_argument("--url", default="http://127.0.0.1:8737")
+    fork.add_argument("--json", action="store_true")
+
     sub.add_parser("version", help="print version")
     return parser
 
@@ -538,6 +615,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_stats(args)
         if args.command == "sessions":
             return cmd_sessions(args)
+        if args.command == "fork":
+            return cmd_fork(args)
         if args.command == "version":
             return cmd_version(args)
         parser.error(f"unknown command {args.command}")

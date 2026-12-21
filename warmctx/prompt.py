@@ -17,6 +17,22 @@ SESSION_HEADERS = ("X-WarmCtx-Session", "X-Session-ID", "X-Conversation-ID")
 _SAFE_SESSION_ID = re.compile(r"^[A-Za-z0-9._:@+/=-]{1,128}$")
 
 
+def normalize_session_id(raw: Any) -> str | None:
+    """Return a safe session label, hashing unsafe values; None when empty."""
+    if not isinstance(raw, str):
+        return None
+    raw = raw.strip()
+    if not raw:
+        return None
+    if _SAFE_SESSION_ID.match(raw):
+        return raw
+    return "sid-" + sha256_hex(raw)[:20]
+
+
+def session_key(session_id: str) -> str:
+    return sha256_hex("sid:" + session_id)[:32]
+
+
 def derive_session(headers: Any, payload: dict[str, Any]) -> tuple[str, str, str | None]:
     """Return (session_id, key, source).
 
@@ -26,16 +42,9 @@ def derive_session(headers: Any, payload: dict[str, Any]) -> tuple[str, str, str
     """
     for name in SESSION_HEADERS:
         raw = get_header(headers, name)
-        if raw is None:
-            continue
-        raw = raw.strip()
-        if not raw:
-            continue
-        if _SAFE_SESSION_ID.match(raw):
-            session_id = raw
-        else:
-            session_id = "sid-" + sha256_hex(raw)[:20]
-        return session_id, sha256_hex("sid:" + session_id)[:32], "header"
+        session_id = normalize_session_id(raw)
+        if session_id is not None:
+            return session_id, session_key(session_id), "header"
 
     messages = payload.get("messages") or []
     anchor: Any = messages

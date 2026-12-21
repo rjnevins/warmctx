@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .metrics import Outcome, Stats
-from .prompt import lcp_len
+from .prompt import lcp_len, normalize_session_id, session_key
 from .store import SessionStore
 from .upstream import Upstream, UpstreamError
 
@@ -32,6 +32,14 @@ class QueueTimeout(Exception):
 
 class BusyError(Exception):
     """An administrative operation needs idle slots first."""
+
+
+class NotFoundError(Exception):
+    """A session or snapshot does not exist."""
+
+
+class ConflictError(Exception):
+    """A session operation conflicts with current state."""
 
 
 @dataclass
@@ -74,6 +82,9 @@ class SlotScheduler:
         *,
         min_match_tokens: int = 64,
         queue_timeout: float = 600.0,
+        quarantine_after: int = 2,
+        ttl_seconds: float = 0.0,
+        max_session_bytes: int = 0,
         logger=None,
     ) -> None:
         self.upstream = upstream
@@ -81,6 +92,9 @@ class SlotScheduler:
         self.stats = stats
         self.min_match_tokens = max(1, int(min_match_tokens))
         self.queue_timeout = max(0.0, float(queue_timeout))
+        self.quarantine_after = max(0, int(quarantine_after))
+        self.ttl_seconds = max(0.0, float(ttl_seconds))
+        self.max_session_bytes = max(0, int(max_session_bytes))
         self.cv = threading.Condition()
         self._slots = [
             SlotState(id=int(info["id"]), n_ctx=int(info.get("n_ctx") or 0))
@@ -168,6 +182,37 @@ class SlotScheduler:
                     slot.dirty = True
             self.stats.note_eviction(removed.snapshot_bytes)
 
+    def _evict_expired_locked(self, now: float | None = None) -> None:
+        if self.ttl_seconds <= 0:
+            return
+        now = time.time() if now is None else now
+        expired = self.store.expire_older_than(now - self.ttl_seconds)
+        for rec in expired:
+            self._safe_delete_locked(rec.snapshot_file)
+            live_slot_id = self._owner_slot.get(rec.key)
+            if live_slot_id is not None:
+                slot = self.slots.get(live_slot_id)
+                if slot is not None and slot.owner == rec.key:
+                    # TTL expiration must prevent the live slot from being
+                    # re-parked when it is later evicted; a fresh request on
+                    # the live slot can still create a new snapshot.
+                    slot.dirty = False
+            self.stats.note_expiration(rec.snapshot_bytes)
+
+    def _quarantine_donor_locked(
+        self, owner_key: str | None, expected_file: str | None
+    ) -> None:
+        if not owner_key:
+            return
+        old = self.store.quarantine(owner_key, expected_file=expected_file)
+        if old:
+            self._safe_delete_locked(old)
+            self.stats.note_quarantine()
+            self.log.warning(
+                "quarantined session %s after repeated ineffective restores; dropped snapshot",
+                owner_key,
+            )
+
     def _wait_locked(self, deadline: float) -> None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -185,6 +230,8 @@ class SlotScheduler:
         n_msgs: int,
         now: float,
     ) -> tuple[bool, float]:
+        if self.store.is_quarantined(key):
+            return False, 0.0
         filename = self.store.make_filename(key, now)
         t0 = time.perf_counter()
         save_ms = 0.0
@@ -202,6 +249,15 @@ class SlotScheduler:
                     "--engine-cache-dir"
                 )
             size = path.stat().st_size
+            if self.max_session_bytes > 0 and size > self.max_session_bytes:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                raise UpstreamError(
+                    f"snapshot size {size} exceeds --max-session-gb cap "
+                    f"({self.max_session_bytes} bytes)"
+                )
             n_saved = int(result.get("n_saved") or len(tokens))
             ok = True
         except (UpstreamError, OSError) as exc:
@@ -251,6 +307,7 @@ class SlotScheduler:
         with self.cv:
             while True:
                 now = time.time()
+                self._evict_expired_locked(now)
                 if key in self._transitioning:
                     waited = True
                     self._wait_locked(deadline)
@@ -464,9 +521,20 @@ class SlotScheduler:
             computed_tokens = max(0, prompt_total - max(0, int(actual_reused)))
 
         now = time.time()
+        if verified and lease.restore_owner:
+            self.store.record_restore(lease.restore_owner)
+        if ineffective and lease.restore_owner:
+            count = self.store.record_ineffective(lease.restore_owner)
+            if self.quarantine_after > 0 and count >= self.quarantine_after:
+                with self.cv:
+                    self._quarantine_donor_locked(
+                        lease.restore_owner, lease.restore_file
+                    )
+
+        key_quarantined = self.store.is_quarantined(lease.key)
         save_ok = False
         save_ms = 0.0
-        if save and len(lease.prompt_tokens):
+        if save and not key_quarantined and len(lease.prompt_tokens):
             try:
                 save_ok, save_ms = self._persist_slot(
                     lease.key,
@@ -492,12 +560,10 @@ class SlotScheduler:
                 slot.owner_n_msgs = lease.n_msgs
                 slot.last_used = now
                 slot.busy = False
-                slot.dirty = not save_ok
+                # A quarantined session keeps no snapshot and is not retried on
+                # eviction; it still works as a live slot until reassigned.
+                slot.dirty = (not save_ok) and not key_quarantined
                 self._owner_slot[lease.key] = slot.id
-                if verified and lease.restore_owner:
-                    self.store.record_restore(lease.restore_owner)
-                if ineffective and lease.restore_owner:
-                    self.store.record_ineffective(lease.restore_owner)
                 lease._closed = True
                 self.cv.notify_all()
 
@@ -574,6 +640,7 @@ class SlotScheduler:
                 slot.owner_tokens = None
                 slot.owner_n_msgs = 0
                 slot.dirty = False
+            existed = self.store.get(key) is not None
             removed = self.store.drop_snapshot(key)
             if removed:
                 self._safe_delete_locked(removed)
@@ -590,12 +657,44 @@ class SlotScheduler:
                 slot.busy = False
                 slot.last_used = time.time()
                 self.cv.notify_all()
-        if removed or live_erased:
+        if existed or live_erased:
             self.stats.note_purge(1)
         return {
             "key": key,
-            "snapshot_removed": bool(removed),
+            "snapshot_removed": bool(existed),
             "live_slot_erased": live_erased,
+        }
+
+    def fork_session(self, source_key: str, new_session_id: str) -> dict[str, Any]:
+        """Fork a parked snapshot into a new session id (hard link or copy)."""
+        clean_id = normalize_session_id(new_session_id)
+        if clean_id is None:
+            raise ValueError("session_id must be a non-empty string")
+        new_key = session_key(clean_id)
+        now = time.time()
+        with self.cv:
+            self._evict_expired_locked(now)
+            if new_key in self._owner_slot or new_key in self._transitioning:
+                raise ConflictError("target session is live on a slot")
+            try:
+                rec = self.store.fork_snapshot(source_key, new_key, clean_id, now)
+            except LookupError as exc:
+                raise NotFoundError("source session not found") from exc
+            except FileNotFoundError as exc:
+                raise NotFoundError("source snapshot file is missing") from exc
+            except FileExistsError as exc:
+                raise ConflictError("target session already exists") from exc
+            except ValueError as exc:
+                raise ConflictError(str(exc)) from exc
+        self.stats.note_fork()
+        return {
+            "key": rec.key,
+            "session_id": rec.session_id,
+            "source_key": source_key,
+            "prompt_tokens": len(rec.tokens),
+            "snapshot_tokens": rec.snapshot_tokens,
+            "snapshot_bytes": rec.snapshot_bytes,
+            "created_at": rec.created_at,
         }
 
     def purge_all(self) -> dict[str, Any]:

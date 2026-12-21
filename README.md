@@ -277,6 +277,20 @@ non-streaming responses.
   currently live slots are evicted last; if evicted, the slot is marked dirty so it is re-saved
   before reuse. In-flight restore files are reference-counted so superseded files are never deleted
   under a restore.
+- **Quarantine:** after `--quarantine-after` ineffective restores (default 2), WarmCtx drops the
+  session's snapshot and marks it quarantined. A quarantined session still works on its live slot,
+  but WarmCtx stops attempting restores and stops persisting snapshots for it until it is purged
+  (`DELETE /warmctx/sessions/<key>`); its rows survive restarts so the engine limitation is not
+  rediscovered on every process start.
+- **TTL and per-session caps:** `--ttl-hours` expires parked snapshots not used within the window;
+  `--max-session-gb` refuses to persist a snapshot larger than the cap (the live slot still serves
+  follow-ups). `--max-cache-gb` remains the global LRU budget.
+- **Forking:** `POST /warmctx/sessions/<key>/fork` (or `warmctx fork <source> --to <new-id>`) creates
+  an independent session from a parked snapshot. It hard-links the snapshot file when possible
+  (falling back to a copy), so the fork and its source have separate lifecycle and deletion safety.
+- **Prometheus metrics:** `GET /warmctx/metrics` exposes counters/gauges for requests, verified and
+  partial hits, misses, ineffective restores, quarantines, forking, tokens, prefill/restore seconds,
+  snapshots, evictions/expirations, sessions and slot occupancy.
 - **Concurrency:** one request per slot at a time; different slots decode in parallel. Requests for
   the same session wait for that session's slot. If no slot is free within `--queue-timeout`
   (default 600 s), the proxy returns HTTP 503 instead of thrashing.
@@ -292,8 +306,10 @@ Admin endpoints:
 |---|---|
 | `GET /warmctx/health` | Proxy liveness, upstream, model/build, slot count, engine fingerprint prefix. |
 | `GET /warmctx/stats` | Verified hits/misses, tokens, timings, estimates, disk usage, slot ownership. |
-| `GET /warmctx/sessions` | Parked/live sessions (keys, token counts, snapshot size, restore quality). |
-| `DELETE /warmctx/sessions/<key>` | Purge one session's snapshot and erase its live slot (409 if busy). |
+| `GET /warmctx/sessions` | Parked/live sessions (keys, token counts, snapshot size, quarantine state, restore quality). |
+| `POST /warmctx/sessions/<key>/fork` | Fork a parked snapshot into a new session id: `{"session_id":"new-id"}` (409 if target exists/live, 404 if source missing). |
+| `GET /warmctx/metrics` | Prometheus text exposition of WarmCtx counters and gauges. |
+| `DELETE /warmctx/sessions/<key>` | Purge one session's snapshot/quarantine and erase its live slot (409 if busy). |
 | `DELETE /warmctx/sessions` | Purge all snapshots and erase all slots (409 if any slot is busy). |
 
 CLI helpers:
@@ -301,12 +317,14 @@ CLI helpers:
 ```bash
 warmctx stats --url http://127.0.0.1:8737
 warmctx sessions --url http://127.0.0.1:8737
+warmctx fork <session-key-or-id> --to my-new-session --url http://127.0.0.1:8737
 warmctx doctor --upstream http://127.0.0.1:8080 --engine-cache-dir ~/.warmctx/engine
 ```
 
 `warmctx serve --help` lists all flags. The most useful tuning knobs: `--max-cache-gb`,
-`--min-match-tokens` (default 64; don't restore for a negligible prefix), `--queue-timeout`,
-`--upstream-timeout`, `--no-token-probe`, and `--no-reset-slots`.
+`--max-session-gb`, `--ttl-hours`, `--quarantine-after`, `--min-match-tokens` (default 64; don't
+restore for a negligible prefix), `--queue-timeout`, `--upstream-timeout`, `--no-token-probe`, and
+`--no-reset-slots`.
 
 ---
 
@@ -328,15 +346,18 @@ See [`SECURITY.md`](SECURITY.md) for reporting vulnerabilities.
 
 ---
 
-## Limitations & non-goals (v0.1)
+## Limitations & non-goals (v0.2)
 
 - `llama-server` only. No vLLM/SGLang/TGI adapter yet (the scheduler is written around llama.cpp's
-  slot save/restore semantics).
+  slot save/restore semantics). The vLLM analysis and recommended sidecar-not-connector direction
+  are in [`docs/UPSTREAM-INTEGRATION.md`](docs/UPSTREAM-INTEGRATION.md).
 - `/v1/chat/completions` only (streaming and non-streaming). `/v1/responses`, embeddings, and
   reranking pass through uncached. Multimodal content parts bypass the scheduler.
 - Restores are **verified**, not **prevented**: if the engine silently ignores a restored state, the
-  first request still pays prefill; WarmCtx flags it and stops reporting a hit. Auto-quarantine of
-  repeatedly ineffective snapshots is roadmap.
+  first request still pays prefill; WarmCtx flags it and stops reporting a hit. After
+  `--quarantine-after` ineffective restores it quarantines the session and drops its snapshot.
+  Unquarantine by purging the session (or change the engine configuration, which invalidates the
+  fingerprint); there is no per-session "retry quarantine" endpoint yet.
 - Snapshot size is the model's KV footprint (plus llama.cpp state). For big models and 200K
   contexts this is tens of GB per session; a faster NVMe or compressed KV types (`-ctk/-ctv q8_0`)
   may matter more than anything WarmCtx does.
@@ -366,7 +387,9 @@ WarmCtx stands on a lot of good work:
   CacheWise paper: scheduling/admission as a way to preserve prefix cache for coding agents.
 - `mullama`, `KVMem`, `Sapwood`, and others exploring session KV state inside custom engines.
 
-Details and the design-space comparison: [`docs/PRIOR-ART.md`](docs/PRIOR-ART.md).
+Details and the design-space comparison: [`docs/PRIOR-ART.md`](docs/PRIOR-ART.md). The December
+2026 Graphify-based upstream map (llama.cpp `6a72ead`, vLLM `v0.35.0`) and build recommendations are
+in [`docs/UPSTREAM-INTEGRATION.md`](docs/UPSTREAM-INTEGRATION.md).
 
 ---
 
@@ -374,13 +397,18 @@ Details and the design-space comparison: [`docs/PRIOR-ART.md`](docs/PRIOR-ART.md
 
 - [x] PyPI release via Trusted Publishing (`pipx install warmctx`, v0.1.0) — signed release
       artifacts/attestations still to add.
-- [ ] Auto-quarantine snapshots after repeated ineffective restores; surface low-yield engines in
-      `doctor`.
-- [ ] Snapshot forking API + CLI (`warmctx fork <session> --at-token N`) and explicit branch ids.
-- [ ] TTL alongside LRU; per-session size caps.
-- [ ] vLLM adapter (prefix-cache block events / `cache_salt`) behind the same scheduler.
+- [x] Auto-quarantine sessions after repeated ineffective restores (v0.2; still to do: surface
+      low-yield engines proactively in `doctor`).
+- [x] Snapshot forking API + CLI (`warmctx fork <source> --to <new-id>`) — full parked snapshot;
+      forking at an arbitrary token boundary is still future work.
+- [x] TTL alongside LRU (`--ttl-hours`); per-session size caps (`--max-session-gb`).
+- [x] Prometheus metrics endpoint (`GET /warmctx/metrics`).
+- [ ] vLLM policy sidecar (KV events + session admission + verified reuse), not a connector — see
+      [`docs/UPSTREAM-INTEGRATION.md`](docs/UPSTREAM-INTEGRATION.md).
+- [ ] Propose llama.cpp `/props` capability discovery upstream (slot-save path/cache configuration).
+- [ ] Benchmark WarmCtx snapshots against upstream llama.cpp `--cache-disk`.
 - [ ] Cross-machine snapshot sharing with a strict engine fingerprint + model hash handshake.
-- [ ] 200K-context benchmarks on 128 GB unified-memory / multi-GPU hosts.
+- [ ] 200K-context benchmarks on unified-memory hosts.
 - [ ] Optional HTTP API key and Unix-socket mode.
 
 Have a use case or a benchmark report? Open an issue — especially heterogeneous hardware, hybrid /

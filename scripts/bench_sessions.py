@@ -153,7 +153,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--url", default="http://127.0.0.1:8737", help="WarmCtx proxy base URL")
     parser.add_argument("--sessions", type=int, default=3)
-    parser.add_argument("--chunks", type=int, default=120, help="paragraphs per session document")
+    parser.add_argument(
+        "--chunks",
+        default="120",
+        help="paragraphs per session document: one int for all, or comma-separated per session",
+    )
     parser.add_argument("--repeat", type=int, default=2, help="follow-up rounds for every session")
     parser.add_argument("--max-tokens", type=int, default=8)
     parser.add_argument("--timeout", type=float, default=1800.0)
@@ -166,8 +170,24 @@ def main(argv: list[str] | None = None) -> int:
     results: list[TurnResult] = []
     histories: dict[str, list[dict]] = {}
 
+    try:
+        parsed_chunks = [int(part.strip()) for part in str(args.chunks).split(",") if part.strip()]
+    except ValueError:
+        print("--chunks must be an integer or comma-separated integers", file=sys.stderr)
+        return 2
+    if len(parsed_chunks) == 1:
+        chunk_list = parsed_chunks * args.sessions
+    elif len(parsed_chunks) == args.sessions:
+        chunk_list = parsed_chunks
+    else:
+        print(
+            f"--chunks needs 1 value or {args.sessions} comma-separated values",
+            file=sys.stderr,
+        )
+        return 2
+
     print(
-        f"WarmCtx benchmark: {args.sessions} sessions x {args.chunks} chunks, "
+        f"WarmCtx benchmark: {args.sessions} sessions, chunks={chunk_list}, "
         f"{args.repeat} follow-up round(s), max_tokens={args.max_tokens}",
         flush=True,
     )
@@ -179,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
             f"Only the {name} handbook is relevant."
         )
         user = (
-            make_document(name, args.chunks)
+            make_document(name, chunk_list[idx])
             + "\n\nQuestion: which handbook is this, and what is the module prefix? "
             "Answer with the tag and prefix only."
         )
@@ -241,7 +261,7 @@ def main(argv: list[str] | None = None) -> int:
     summary = {
         "url": args.url,
         "sessions": args.sessions,
-        "chunks": args.chunks,
+        "chunks": chunk_list if len(set(chunk_list)) > 1 else chunk_list[0],
         "repeat": args.repeat,
         "max_tokens": args.max_tokens,
         "cold": {

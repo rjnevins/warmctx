@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
@@ -19,7 +20,7 @@ from pathlib import Path
 from .prompt import lcp_len, pack_tokens, unpack_tokens
 from .util import sha256_hex
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 @dataclass
@@ -36,6 +37,7 @@ class SessionRecord:
     last_used_at: float
     restores: int = 0
     ineffective: int = 0
+    quarantined: bool = False
 
 
 @dataclass
@@ -102,9 +104,16 @@ class SessionStore:
                     updated_at REAL NOT NULL,
                     last_used_at REAL NOT NULL,
                     restores INTEGER NOT NULL DEFAULT 0,
-                    ineffective INTEGER NOT NULL DEFAULT 0
+                    ineffective INTEGER NOT NULL DEFAULT 0,
+                    quarantined INTEGER NOT NULL DEFAULT 0
                 );
                 """
+            )
+            self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            self.conn.commit()
+        elif version == 1:
+            self.conn.execute(
+                "ALTER TABLE sessions ADD COLUMN quarantined INTEGER NOT NULL DEFAULT 0"
             )
             self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             self.conn.commit()
@@ -144,11 +153,13 @@ class SessionStore:
         self._index.clear()
         rows = self.conn.execute("SELECT * FROM sessions").fetchall()
         for row in rows:
+            quarantined = bool(row["quarantined"])
             file = row["snapshot_file"]
-            if not file:
-                self._delete_row_locked(row["key"])
-                continue
-            if not (self.engine_dir / file).is_file():
+            if quarantined:
+                # Quarantined sessions keep only their metadata/counters; any
+                # stray snapshot file is collected by orphan reconciliation.
+                file = None
+            elif not file or not (self.engine_dir / file).is_file():
                 self._delete_row_locked(row["key"])
                 continue
             try:
@@ -163,12 +174,13 @@ class SessionStore:
                 n_msgs=row["n_msgs"],
                 snapshot_file=file,
                 snapshot_tokens=row["snapshot_tokens"],
-                snapshot_bytes=row["snapshot_bytes"],
+                snapshot_bytes=0 if quarantined else row["snapshot_bytes"],
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
                 last_used_at=row["last_used_at"],
                 restores=row["restores"],
                 ineffective=row["ineffective"],
+                quarantined=quarantined,
             )
 
     def _reconcile_orphans_locked(self) -> None:
@@ -223,6 +235,8 @@ class SessionStore:
         blob = pack_tokens(tokens)
         with self.lock:
             existing = self._index.get(key)
+            if existing is not None and existing.quarantined:
+                raise ValueError(f"session {key} is quarantined")
             old_file = existing.snapshot_file if existing else None
             created_at = existing.created_at if existing else now
             restores = existing.restores if existing else 0
@@ -232,8 +246,8 @@ class SessionStore:
                 INSERT INTO sessions(
                     key, session_id, tokens, n_msgs, snapshot_file,
                     snapshot_tokens, snapshot_bytes, created_at, updated_at,
-                    last_used_at, restores, ineffective
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    last_used_at, restores, ineffective, quarantined
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
                 ON CONFLICT(key) DO UPDATE SET
                     session_id=excluded.session_id,
                     tokens=excluded.tokens,
@@ -273,6 +287,7 @@ class SessionStore:
                 last_used_at=now,
                 restores=restores,
                 ineffective=ineffective,
+                quarantined=False,
             )
             if old_file and old_file != filename:
                 return old_file
@@ -290,6 +305,33 @@ class SessionStore:
             self._delete_row_locked(key)
             return rec.snapshot_file
 
+    def quarantine(self, key: str, expected_file: str | None = None) -> str | None:
+        """Mark a session un-restorable and drop its snapshot. Returns its file."""
+        now = time.time()
+        with self.lock:
+            rec = self._index.get(key)
+            if rec is None or rec.quarantined:
+                return None
+            if expected_file is not None and rec.snapshot_file != expected_file:
+                return None
+            old_file = rec.snapshot_file
+            rec.quarantined = True
+            rec.snapshot_file = None
+            rec.snapshot_bytes = 0
+            rec.updated_at = now
+            self.conn.execute(
+                "UPDATE sessions SET snapshot_file=NULL, snapshot_bytes=0, "
+                "quarantined=1, updated_at=? WHERE key=?",
+                (now, key),
+            )
+            self.conn.commit()
+            return old_file
+
+    def is_quarantined(self, key: str) -> bool:
+        with self.lock:
+            rec = self._index.get(key)
+            return bool(rec and rec.quarantined)
+
     def best_snapshot(
         self,
         tokens: array,
@@ -304,7 +346,7 @@ class SessionStore:
             best: Candidate | None = None
             best_rank: tuple[int, int, float] = (-1, 0, 0.0)
             for rec in self._index.values():
-                if not rec.snapshot_file or not rec.tokens:
+                if rec.quarantined or not rec.snapshot_file or not rec.tokens:
                     continue
                 common = lcp_len(tokens, rec.tokens)
                 if common < max(1, min_match_tokens) or common <= 0:
@@ -334,16 +376,17 @@ class SessionStore:
             )
             self.conn.commit()
 
-    def record_ineffective(self, key: str) -> None:
+    def record_ineffective(self, key: str) -> int:
         with self.lock:
             rec = self._index.get(key)
             if rec is None:
-                return
+                return 0
             rec.ineffective += 1
             self.conn.execute(
                 "UPDATE sessions SET ineffective=ineffective+1 WHERE key=?", (key,)
             )
             self.conn.commit()
+            return rec.ineffective
 
     def record_restore(self, key: str) -> None:
         with self.lock:
@@ -376,6 +419,92 @@ class SessionStore:
             )
             return records
 
+    def expire_older_than(
+        self, cutoff: float, exclude_keys: set[str] | None = None
+    ) -> list[SessionRecord]:
+        """Remove snapshots last used before cutoff. Returns removed records."""
+        exclude = exclude_keys or set()
+        with self.lock:
+            expired: list[SessionRecord] = []
+            for key, rec in list(self._index.items()):
+                if key in exclude or not rec.snapshot_file:
+                    continue
+                if rec.last_used_at < cutoff:
+                    self._index.pop(key, None)
+                    self._delete_row_locked(key)
+                    expired.append(rec)
+            return expired
+
+    def fork_snapshot(
+        self, source_key: str, new_key: str, new_session_id: str, now: float | None = None
+    ) -> SessionRecord:
+        """Create an independent session pointing at a copy/link of a snapshot."""
+        now = time.time() if now is None else now
+        with self.lock:
+            source = self._index.get(source_key)
+            if source is None:
+                raise LookupError("source session not found")
+            if source.quarantined or not source.snapshot_file:
+                raise ValueError("source session has no restorable snapshot")
+            if new_key in self._index:
+                raise FileExistsError("target session already exists")
+            source_path = self.engine_dir / source.snapshot_file
+            if not source_path.is_file():
+                raise FileNotFoundError("source snapshot file is missing")
+            new_filename = self.make_filename(new_key, now)
+            new_path = self.engine_dir / new_filename
+            try:
+                os.link(source_path, new_path)
+            except OSError:
+                shutil.copyfile(source_path, new_path)
+            blob = pack_tokens(source.tokens)
+            try:
+                self.conn.execute(
+                    """
+                    INSERT INTO sessions(
+                        key, session_id, tokens, n_msgs, snapshot_file,
+                        snapshot_tokens, snapshot_bytes, created_at, updated_at,
+                        last_used_at, restores, ineffective, quarantined
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0)
+                    """,
+                    (
+                        new_key,
+                        new_session_id,
+                        blob,
+                        int(source.n_msgs),
+                        new_filename,
+                        int(source.snapshot_tokens),
+                        int(source.snapshot_bytes),
+                        now,
+                        now,
+                        now,
+                    ),
+                )
+                self.conn.commit()
+            except Exception:
+                try:
+                    new_path.unlink()
+                except OSError:
+                    pass
+                raise
+            record = SessionRecord(
+                key=new_key,
+                session_id=new_session_id,
+                tokens=array("I", source.tokens),
+                n_msgs=int(source.n_msgs),
+                snapshot_file=new_filename,
+                snapshot_tokens=int(source.snapshot_tokens),
+                snapshot_bytes=int(source.snapshot_bytes),
+                created_at=now,
+                updated_at=now,
+                last_used_at=now,
+                restores=0,
+                ineffective=0,
+                quarantined=False,
+            )
+            self._index[new_key] = record
+            return record
+
     def remove(self, key: str) -> SessionRecord | None:
         with self.lock:
             rec = self._index.pop(key, None)
@@ -404,6 +533,7 @@ class SessionStore:
                         "last_used_at": rec.last_used_at,
                         "restores": rec.restores,
                         "ineffective_restores": rec.ineffective,
+                        "quarantined": rec.quarantined,
                     }
                 )
             return out

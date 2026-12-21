@@ -60,6 +60,10 @@ class Stats:
         self.snapshots_failed = 0
         self.evictions = 0
         self.evicted_bytes = 0
+        self.expirations = 0
+        self.expired_bytes = 0
+        self.quarantines = 0
+        self.forks = 0
         self.purges = 0
         self.slot_waits = 0
 
@@ -127,6 +131,19 @@ class Stats:
         with self.lock:
             self.evictions += 1
             self.evicted_bytes += max(0, size)
+
+    def note_expiration(self, size: int) -> None:
+        with self.lock:
+            self.expirations += 1
+            self.expired_bytes += max(0, size)
+
+    def note_quarantine(self) -> None:
+        with self.lock:
+            self.quarantines += 1
+
+    def note_fork(self) -> None:
+        with self.lock:
+            self.forks += 1
 
     def note_purge(self, count: int) -> None:
         with self.lock:
@@ -203,6 +220,10 @@ class Stats:
                 "snapshots_failed": self.snapshots_failed,
                 "evictions": self.evictions,
                 "evicted_bytes": self.evicted_bytes,
+                "expirations": self.expirations,
+                "expired_bytes": self.expired_bytes,
+                "quarantines": self.quarantines,
+                "forks": self.forks,
                 "purges": self.purges,
                 "slot_waits": self.slot_waits,
             }

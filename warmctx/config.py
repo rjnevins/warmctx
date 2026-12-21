@@ -25,6 +25,9 @@ class ServeConfig:
     reset_slots: bool = True
     token_probe: bool = True
     max_body_bytes: int = 64 * 1024 * 1024
+    quarantine_after: int = 2
+    ttl_hours: float = 0.0
+    max_session_gb: float = 0.0
 
     def resolved_engine_dir(self) -> Path:
         if self.engine_dir is not None:
@@ -36,6 +39,18 @@ class ServeConfig:
         if self.max_cache_gb <= 0:
             return 0  # unlimited
         return int(self.max_cache_gb * 1024**3)
+
+    @property
+    def max_session_bytes(self) -> int:
+        if self.max_session_gb <= 0:
+            return 0  # unlimited
+        return int(self.max_session_gb * 1024**3)
+
+    @property
+    def ttl_seconds(self) -> float:
+        if self.ttl_hours <= 0:
+            return 0.0
+        return float(self.ttl_hours) * 3600.0
 
 
 def engine_fingerprint(props: dict[str, Any], slots: list[dict[str, Any]]) -> str:

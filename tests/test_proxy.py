@@ -116,6 +116,33 @@ def admin_json(port: int, method: str, path: str) -> tuple[int, dict]:
         conn.close()
 
 
+def admin_post_json(port: int, path: str, payload: dict) -> tuple[int, dict]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request(
+            "POST",
+            path,
+            json.dumps(payload),
+            {"Content-Type": "application/json", "Accept": "application/json"},
+        )
+        resp = conn.getresponse()
+        raw = resp.read()
+        return resp.status, json.loads(raw.decode("utf-8"))
+    finally:
+        conn.close()
+
+
+def admin_text(port: int, path: str) -> tuple[int, str, str]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        raw = resp.read()
+        return resp.status, resp.getheader("Content-Type") or "", raw.decode("utf-8")
+    finally:
+        conn.close()
+
+
 def wait_idle(port: int, completed: int | None = None, timeout: float = 5.0) -> dict:
     """Wait for post-response snapshot saves and stats recording to settle."""
     deadline = time.monotonic() + timeout
@@ -642,6 +669,211 @@ class ProxyTests(unittest.TestCase):
                 conn.close()
                 self.assertEqual(resp.status, 400)
                 self.assertIn(b"bad json", body)
+
+
+    def test_quarantine_after_repeated_ineffective_restores(self):
+        with tempfile.TemporaryDirectory() as tmp, FakeLlama(
+            slots=1, storage_dir=Path(tmp) / "engine", restore_mode="silent_miss"
+        ) as fake:
+            with Harness(fake, tmp, quarantine_after=2) as h:
+                a = conversation(SYS_A, USER_A)
+                b = conversation(SYS_B, USER_B)
+                c = conversation(SYS_C, USER_C)
+                d = [{"role": "system", "content": "You are Delta. " + "delta-context " * 8},
+                     {"role": "user", "content": "Delta task: inspect module delta and report issues. " * 3}]
+                ra = chat(h.port, a, session="A")
+                wait_idle(h.port, 1)
+                chat(h.port, b, session="B")
+                wait_idle(h.port, 2)
+
+                a2 = followup(a, ra.content, "Second turn after the first ineffective restore.")
+                ra2 = chat(h.port, a2, session="A")
+                self.assertEqual(ra2.headers["x-warmctx-plan"], "restore")
+                self.assertEqual(ra2.headers["x-warmctx-cache-verified"], "false")
+                wait_idle(h.port, 3)
+                _, sess = admin_json(h.port, "GET", "/warmctx/sessions")
+                rec_a = {s["session_id"]: s for s in sess["sessions"]}["A"]
+                self.assertFalse(rec_a["quarantined"])
+                self.assertEqual(rec_a["ineffective_restores"], 1)
+                a_file = rec_a["snapshot_file"]
+                self.assertTrue((fake.storage_dir / a_file).exists())
+
+                # Evict A, then fail one more restore; that crosses the threshold.
+                chat(h.port, c, session="C")
+                wait_idle(h.port, 4)
+                a3 = followup(a2, ra2.content, "Third turn after the second ineffective restore.")
+                ra3 = chat(h.port, a3, session="A")
+                self.assertEqual(ra3.headers["x-warmctx-plan"], "restore")
+                self.assertEqual(ra3.headers["x-warmctx-cache-verified"], "false")
+                wait_idle(h.port, 5)
+                self.assertFalse((fake.storage_dir / a_file).exists())
+                _, stats = admin_json(h.port, "GET", "/warmctx/stats")
+                self.assertEqual(stats["quarantines"], 1)
+                self.assertEqual(stats["ineffective_restores"], 2)
+                self.assertEqual(stats["verified_hits"], 0)
+                _, sess = admin_json(h.port, "GET", "/warmctx/sessions")
+                rec_a = {s["session_id"]: s for s in sess["sessions"]}["A"]
+                self.assertTrue(rec_a["quarantined"])
+                self.assertIsNone(rec_a["snapshot_file"])
+                self.assertEqual(rec_a["snapshot_bytes"], 0)
+
+                # A quarantined session keeps working, but no longer attempts
+                # restores and never persists a new snapshot.
+                chat(h.port, d, session="D")
+                wait_idle(h.port, 6)
+                a4 = followup(a3, ra3.content, "Fourth turn while quarantined.")
+                ra4 = chat(h.port, a4, session="A")
+                self.assertEqual(ra4.headers["x-warmctx-plan"], "cold")
+                self.assertEqual(ra4.headers["x-warmctx-cache-verified"], "false")
+                wait_idle(h.port, 7)
+                _, sess = admin_json(h.port, "GET", "/warmctx/sessions")
+                rec_a = {s["session_id"]: s for s in sess["sessions"]}["A"]
+                self.assertTrue(rec_a["quarantined"])
+                self.assertIsNone(rec_a["snapshot_file"])
+                _, stats = admin_json(h.port, "GET", "/warmctx/stats")
+                self.assertEqual(stats["quarantines"], 1)
+
+    def test_ttl_expires_parked_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp, FakeLlama(slots=1, storage_dir=Path(tmp) / "engine") as fake:
+            with Harness(fake, tmp, ttl_hours=1.0) as h:
+                a = conversation(SYS_A, USER_A)
+                b = conversation(SYS_B, USER_B)
+                ra = chat(h.port, a, session="A")
+                wait_idle(h.port, 1)
+                _, sess = admin_json(h.port, "GET", "/warmctx/sessions")
+                rec_a = sess["sessions"][0]
+                a_key = rec_a["key"]
+                a_file = rec_a["snapshot_file"]
+                # Age A beyond the one-hour TTL without waiting.
+                h.state.store.touch(a_key, time.time() - 7200)
+
+                rb = chat(h.port, b, session="B")
+                self.assertEqual(rb.headers["x-warmctx-plan"], "cold")
+                wait_idle(h.port, 2)
+                self.assertFalse((fake.storage_dir / a_file).exists())
+                _, sess = admin_json(h.port, "GET", "/warmctx/sessions")
+                self.assertEqual({s["session_id"] for s in sess["sessions"]}, {"B"})
+                _, stats = admin_json(h.port, "GET", "/warmctx/stats")
+                self.assertGreaterEqual(stats["expirations"], 1)
+                self.assertGreater(stats["expired_bytes"], 0)
+
+                # A's state was not resurrected when its slot was reassigned.
+                a2 = followup(a, ra.content, "Follow up after TTL expiration.")
+                ra2 = chat(h.port, a2, session="A")
+                self.assertEqual(ra2.headers["x-warmctx-plan"], "cold")
+                self.assertEqual(ra2.headers["x-warmctx-cache-verified"], "false")
+
+    def test_max_session_cap_rejects_oversize_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp, FakeLlama(slots=1, storage_dir=Path(tmp) / "engine") as fake:
+            with Harness(fake, tmp, max_session_gb=1e-7) as h:
+                a = conversation(SYS_A, USER_A)
+                ra = chat(h.port, a, session="A")
+                self.assertEqual(ra.status, 200)
+                wait_idle(h.port, 1)
+                _, stats = admin_json(h.port, "GET", "/warmctx/stats")
+                self.assertEqual(stats["snapshots_saved"], 0)
+                self.assertEqual(stats["snapshots_failed"], 1)
+                self.assertEqual(stats["cache"]["sessions"], 0)
+                self.assertEqual(h.state.store.list_dicts(), [])
+                self.assertEqual(
+                    list(fake.storage_dir.glob(h.state.store.file_prefix + "*.bin")), []
+                )
+                # The live slot still serves a fast follow-up, even though the
+                # oversize snapshot cannot be parked.
+                a2 = followup(a, ra.content, "Continue on the live slot after a rejected snapshot.")
+                ra2 = chat(h.port, a2, session="A")
+                self.assertEqual(ra2.headers["x-warmctx-plan"], "live")
+                self.assertEqual(ra2.headers["x-warmctx-cache-verified"], "true")
+                wait_idle(h.port, 2)
+                _, sess = admin_json(h.port, "GET", "/warmctx/sessions")
+                self.assertEqual(len(sess["sessions"]), 1)
+                self.assertEqual(sess["sessions"][0]["session_id"], "A")
+                self.assertIsNone(sess["sessions"][0]["snapshot_file"])
+                self.assertEqual(sess["sessions"][0]["live_slot"], 0)
+
+    def test_fork_api_and_forked_chat(self):
+        with tempfile.TemporaryDirectory() as tmp, FakeLlama(slots=1, storage_dir=Path(tmp) / "engine") as fake:
+            with Harness(fake, tmp) as h:
+                a = conversation(SYS_A, USER_A)
+                ra = chat(h.port, a, session="A")
+                wait_idle(h.port, 1)
+                _, sess = admin_json(h.port, "GET", "/warmctx/sessions")
+                source = sess["sessions"][0]
+                a_key = source["key"]
+                status, result = admin_post_json(
+                    h.port,
+                    f"/warmctx/sessions/{a_key}/fork",
+                    {"session_id": "A-fork"},
+                )
+                self.assertEqual(status, 201)
+                self.assertEqual(result["session_id"], "A-fork")
+                self.assertNotEqual(result["key"], a_key)
+                self.assertEqual(result["prompt_tokens"], source["prompt_tokens"])
+                self.assertGreater(result["snapshot_bytes"], 0)
+
+                status, _ = admin_post_json(
+                    h.port, f"/warmctx/sessions/{a_key}/fork", {"session_id": "A-fork"}
+                )
+                self.assertEqual(status, 409)
+                status, _ = admin_post_json(
+                    h.port, "/warmctx/sessions/does-not-exist/fork", {"session_id": "other"}
+                )
+                self.assertEqual(status, 404)
+                status, _ = admin_post_json(
+                    h.port, f"/warmctx/sessions/{a_key}/fork", {"session_id": ""}
+                )
+                self.assertEqual(status, 400)
+
+                # The fork is an independent parked session: switching to it
+                # evicts A and restores the forked snapshot, verified.
+                a2 = followup(a, ra.content, "Continue on the forked branch.")
+                rf = chat(h.port, a2, session="A-fork")
+                self.assertEqual(rf.headers["x-warmctx-plan"], "restore")
+                self.assertEqual(rf.headers["x-warmctx-cache-verified"], "true")
+                self.assertEqual(rf.content, chat_reply_reference(a2))
+                wait_idle(h.port, 2)
+
+                _, sess = admin_json(h.port, "GET", "/warmctx/sessions")
+                by_sid = {s["session_id"]: s for s in sess["sessions"]}
+                self.assertIn("A", by_sid)
+                self.assertIn("A-fork", by_sid)
+                self.assertNotEqual(by_sid["A"]["snapshot_file"], by_sid["A-fork"]["snapshot_file"])
+                self.assertTrue((fake.storage_dir / by_sid["A"]["snapshot_file"]).is_file())
+                self.assertTrue((fake.storage_dir / by_sid["A-fork"]["snapshot_file"]).is_file())
+                _, stats = admin_json(h.port, "GET", "/warmctx/stats")
+                self.assertEqual(stats["forks"], 1)
+
+    def test_prometheus_metrics_endpoint(self):
+        with tempfile.TemporaryDirectory() as tmp, FakeLlama(slots=1, storage_dir=Path(tmp) / "engine") as fake:
+            with Harness(fake, tmp) as h:
+                status, content_type, text = admin_text(h.port, "/warmctx/metrics")
+                self.assertEqual(status, 200)
+                self.assertIn("text/plain", content_type)
+                self.assertIn("warmctx_requests_total", text)
+                self.assertIn("warmctx_sessions", text)
+                self.assertIn("warmctx_slots", text)
+
+                ra = chat(h.port, conversation(SYS_A, USER_A), session="A")
+                self.assertEqual(ra.status, 200)
+                wait_idle(h.port, 1)
+                status, _, text = admin_text(h.port, "/warmctx/metrics")
+                self.assertEqual(status, 200)
+                metrics: dict[str, float] = {}
+                for line in text.splitlines():
+                    if not line or line.startswith("#"):
+                        continue
+                    name, value = line.rsplit(" ", 1)
+                    metrics[name] = float(value)
+                self.assertEqual(metrics['warmctx_requests_total{status="completed"}'], 1.0)
+                self.assertEqual(metrics['warmctx_requests_total{status="error"}'], 0.0)
+                self.assertEqual(metrics["warmctx_misses_total"], 1.0)
+                self.assertEqual(metrics["warmctx_verified_hits_total"], 0.0)
+                self.assertEqual(metrics["warmctx_snapshots_saved_total"], 1.0)
+                self.assertEqual(metrics['warmctx_sessions{state="parked"}'], 1.0)
+                self.assertEqual(metrics['warmctx_sessions{state="quarantined"}'], 0.0)
+                self.assertEqual(metrics['warmctx_slots{state="idle"}'], 1.0)
+                self.assertEqual(metrics['warmctx_slots{state="busy"}'], 0.0)
+                self.assertGreater(metrics["warmctx_disk_bytes"], 0.0)
 
 
 def chat_reply_reference(messages: list[dict]) -> str:
