@@ -4,6 +4,28 @@ All notable changes to WarmCtx are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); versions use
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-22
+
+### Added
+
+- `warmctx doctor` restore verification probe (enabled by default): saves a synthetic slot state,
+  erases the slot, restores it, and checks the follow-up `cache_n` against the expected prefix. It
+  reports verified restores or an ineffective-restore warning for low-yield engines (hybrid/SWA),
+  cleans up its temporary snapshot, and erases the probed slot afterward. Use `--no-probe-restore`
+  to skip it.
+- Upstream llama.cpp `/props` capability-discovery patch submitted as
+  [`ggml-org/llama.cpp#35570`](https://github.com/ggml-org/llama.cpp/pull/35570): exposes
+  `slot_save_path`, `prompt_cache` (`ram_mib`, `ram_explicit`, `disk_path`, `disk_max_size_mib`,
+  `disk_min_tokens`), `slot_prompt_similarity`, `kv_unified`, `kv_unified_per_slot`, and
+  `cache_idle_slots` from effective runtime params. Verified locally against a built `6a72ead`
+  server.
+- 5 new doctor probe tests (36 total).
+
+### Changed
+
+- `warmctx doctor` now runs the restore probe by default on an idle slot; `--no-probe-restore`
+  preserves the previous read-only checks.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added

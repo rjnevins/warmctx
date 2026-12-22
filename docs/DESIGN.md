@@ -36,10 +36,21 @@ and context window. A **snapshot** is a slot state saved by llama-server to its
 | `warmctx/scheduler.py` | Slot ownership state machine, lease acquisition, restore/park decisions, verification classification, snapshot persistence, purge. |
 | `warmctx/metrics.py` | Process-wide counters and estimated savings derived from observed cold prefill rates. |
 | `warmctx/server.py` | Threaded HTTP proxy, chat handling, SSE/timing parsing, pass-through, admin endpoints, loopback Host guard. |
-| `warmctx/cli.py` | `serve`, `doctor`, `stats`, `sessions`; managed llama-server lifecycle and startup inference probe. |
+| `warmctx/cli.py` | `serve`, `doctor`, `stats`, `sessions`, `fork`; managed llama-server lifecycle and startup inference probe. |
 | `warmctx/config.py` | Configuration dataclass and engine fingerprint. |
 
 There are no third-party runtime dependencies. Tests use only the standard library.
+
+### Doctor restore probe
+
+`warmctx doctor` performs a save/restore verification probe by default when an idle slot is
+available. It renders a synthetic prompt with `/apply-template` + `/tokenize`, runs one completion
+on that slot, saves the slot state, erases the slot, restores the saved snapshot, and runs a
+follow-up completion. It then compares the engine-reported `cache_n` against the expected prefix
+using the same tolerance as the scheduler (`max(8, ceil(0.02 * expected))`). A restore that
+returns success but re-prefills is reported as an ineffective-restore warning, which is the
+proactive low-yield-engine check for hybrid/SWA models. The probe cleans up its temporary
+`wc-doctor-*.bin` snapshot and erases the slot afterward. Pass `--no-probe-restore` to skip it.
 
 ## Request lifecycle
 

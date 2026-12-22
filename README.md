@@ -180,12 +180,17 @@ warmctx serve \
   --engine-cache-dir ~/.warmctx/engine
 ```
 
-`--engine-cache-dir` **must be the same directory** as llama-server's `--slot-save-path`; llama.cpp
-does not expose that value over HTTP. If they differ, WarmCtx logs a loud save failure and treats
-the snapshot as unavailable rather than silently indexing a phantom file.
+`--engine-cache-dir` **must be the same directory** as llama-server's `--slot-save-path`; older
+llama.cpp builds do not expose that value over HTTP. If they differ, WarmCtx logs a loud save
+failure and treats the snapshot as unavailable rather than silently indexing a phantom file.
 
 Use `warmctx doctor --upstream http://127.0.0.1:8080 --engine-cache-dir ~/.warmctx/engine` to
-check the server, slot count, context windows, and directory writability before serving.
+check the server, slot count, context windows, directory writability, and restore behavior before
+serving. By default `doctor` also runs a save/restore verification probe on an idle slot: it saves
+a synthetic prompt, erases the slot, restores it, and checks `cache_n` on a follow-up. A low-yield
+engine (hybrid/SWA models that silently re-prefill) is reported as an ineffective-restore warning.
+The probe temporarily uses one idle slot and erases it afterward; pass `--no-probe-restore` to
+skip it.
 
 > **Why `--cache-ram 0`?** It disables llama-server's own cross-slot RAM prompt cache, which can
 > silently restore state WarmCtx did not schedule and has had correctness bugs upstream. WarmCtx
@@ -322,6 +327,7 @@ warmctx stats --url http://127.0.0.1:8737
 warmctx sessions --url http://127.0.0.1:8737
 warmctx fork <session-key-or-id> --to my-new-session --url http://127.0.0.1:8737
 warmctx doctor --upstream http://127.0.0.1:8080 --engine-cache-dir ~/.warmctx/engine
+warmctx doctor --upstream http://127.0.0.1:8080 --engine-cache-dir ~/.warmctx/engine --no-probe-restore
 ```
 
 `warmctx serve --help` lists all flags. The most useful tuning knobs: `--max-cache-gb`,
@@ -349,7 +355,7 @@ See [`SECURITY.md`](SECURITY.md) for reporting vulnerabilities.
 
 ---
 
-## Limitations & non-goals (v0.2)
+## Limitations & non-goals (v0.2.1)
 
 - `llama-server` only. No vLLM/SGLang/TGI adapter yet (the scheduler is written around llama.cpp's
   slot save/restore semantics). The vLLM analysis and recommended sidecar-not-connector direction
@@ -364,7 +370,7 @@ See [`SECURITY.md`](SECURITY.md) for reporting vulnerabilities.
 - Snapshot size is the model's KV footprint (plus llama.cpp state). For big models and 200K
   contexts this is tens of GB per session; a faster NVMe or compressed KV types (`-ctk/-ctv q8_0`)
   may matter more than anything WarmCtx does.
-- Snapshot files are not portable across machines/engine builds in v0.1 (engine fingerprint
+- Snapshot files are not portable across machines/engine builds in v0.2.1 (engine fingerprint
   invalidation is local; cross-machine sharing is roadmap).
 - No authentication/authorization and no multi-tenant isolation: it is a single-user local tool.
 - Saving happens after response delivery; if a client sends the next request on the same slot
@@ -402,15 +408,16 @@ in [`docs/UPSTREAM-INTEGRATION.md`](docs/UPSTREAM-INTEGRATION.md).
 
 - [x] PyPI release via Trusted Publishing (`pipx install warmctx`, v0.1.0) — signed release
       artifacts/attestations still to add.
-- [x] Auto-quarantine sessions after repeated ineffective restores (v0.2; still to do: surface
-      low-yield engines proactively in `doctor`).
+- [x] Auto-quarantine sessions after repeated ineffective restores (v0.2) and surface low-yield
+      engines proactively in `doctor` (v0.2.1 restore probe).
 - [x] Snapshot forking API + CLI (`warmctx fork <source> --to <new-id>`) — full parked snapshot;
       forking at an arbitrary token boundary is still future work.
 - [x] TTL alongside LRU (`--ttl-hours`); per-session size caps (`--max-session-gb`).
 - [x] Prometheus metrics endpoint (`GET /warmctx/metrics`).
 - [ ] vLLM policy sidecar (KV events + session admission + verified reuse), not a connector — see
       [`docs/UPSTREAM-INTEGRATION.md`](docs/UPSTREAM-INTEGRATION.md).
-- [ ] Propose llama.cpp `/props` capability discovery upstream (slot-save path/cache configuration).
+- [x] Propose llama.cpp `/props` capability discovery upstream (slot-save path/cache configuration):
+      submitted as [`ggml-org/llama.cpp#35570`](https://github.com/ggml-org/llama.cpp/pull/35570).
 - [ ] Benchmark WarmCtx snapshots against upstream llama.cpp `--cache-disk`.
 - [ ] Cross-machine snapshot sharing with a strict engine fingerprint + model hash handshake.
 - [ ] 200K-context benchmarks on unified-memory hosts.

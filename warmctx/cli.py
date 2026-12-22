@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
+import secrets
 import shutil
 import signal
 import subprocess
@@ -18,7 +20,7 @@ from pathlib import Path
 from . import __version__
 from .config import ServeConfig
 from .prompt import SESSION_HEADERS
-from .server import ConfigError, build_state, make_server
+from .server import ConfigError, build_state, extract_metrics, make_server
 from .upstream import Upstream, UpstreamError
 from .util import human_bytes, human_ms
 
@@ -272,6 +274,144 @@ def cmd_serve(args) -> int:
     return 0
 
 
+def _doctor_probe_messages() -> list[dict[str, str]]:
+    doc = "\n".join(
+        f"Section {i} of the doctor handbook: module doctor_{i} validates entry_{i}."
+        for i in range(80)
+    )
+    return [
+        {
+            "role": "system",
+            "content": "You are a precise diagnostic assistant. Answer briefly.",
+        },
+        {
+            "role": "user",
+            "content": doc
+            + "\n\nQuestion: which handbook is this? Answer with the tag only.",
+        },
+    ]
+
+
+def _doctor_probe(
+    upstream: Upstream,
+    engine_dir: Path,
+    props: dict | None,
+    slots: list[dict] | None,
+    timeout: float = 60.0,
+) -> dict:
+    """Run a save/restore verification probe against one idle slot.
+
+    Returns a result dict, or {"skipped": reason} when no safe probe is possible.
+    Raises UpstreamError when the engine cannot save/restore the snapshot.
+    """
+    if not slots:
+        return {"skipped": "no slots reported"}
+    idle = [s for s in slots if not s.get("is_processing")]
+    if not idle:
+        return {"skipped": "no idle slot available"}
+    slot_id = int(idle[0].get("id", 0))
+
+    messages = _doctor_probe_messages()
+    rendered = upstream.apply_template(
+        {"messages": messages, "add_generation_prompt": True}
+    )
+    token_ids = upstream.tokenize(rendered)
+    expected = len(token_ids)
+    if expected < 64:
+        return {"skipped": f"probe prompt is only {expected} tokens (<64)"}
+
+    model = (props or {}).get("model_alias") or (props or {}).get("model_path") or "local"
+    first_payload = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": 1,
+        "temperature": 0,
+        "stream": False,
+        "cache_prompt": True,
+        "id_slot": slot_id,
+    }
+    first_data = upstream.request_json(
+        "POST", "/v1/chat/completions", first_payload, timeout=timeout
+    )
+    if (
+        not isinstance(first_data, dict)
+        or not isinstance(first_data.get("choices"), list)
+        or not first_data["choices"]
+        or first_data.get("error")
+    ):
+        raise UpstreamError("restore probe: first completion returned no choices")
+    _, _, first_prompt_tokens, _, _ = extract_metrics(first_data)
+    if first_prompt_tokens and first_prompt_tokens >= 64:
+        expected = int(first_prompt_tokens)
+
+    choice = first_data["choices"][0]
+    message = choice.get("message") if isinstance(choice, dict) else {}
+    reply = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(reply, str) or not reply:
+        reply = "ok"
+    follow_messages = messages + [
+        {"role": "assistant", "content": reply},
+        {"role": "user", "content": "Repeat the handbook tag. One word only."},
+    ]
+    follow_payload = {
+        "model": model,
+        "messages": follow_messages,
+        "max_tokens": 1,
+        "temperature": 0,
+        "stream": False,
+        "cache_prompt": True,
+        "id_slot": slot_id,
+    }
+
+    filename = f"wc-doctor-{os.getpid()}-{secrets.token_hex(3)}.bin"
+    path = engine_dir / filename
+    try:
+        save_t0 = time.perf_counter()
+        upstream.save_slot(slot_id, filename)
+        save_ms = (time.perf_counter() - save_t0) * 1000.0
+        if not path.is_file():
+            raise UpstreamError(
+                f"save reported success but {filename} is missing from {engine_dir}; "
+                "engine --slot-save-path must equal --engine-cache-dir"
+            )
+        snapshot_bytes = path.stat().st_size
+        restore_t0 = time.perf_counter()
+        upstream.restore_slot(slot_id, filename)
+        restore_ms = (time.perf_counter() - restore_t0) * 1000.0
+        follow_data = upstream.request_json(
+            "POST", "/v1/chat/completions", follow_payload, timeout=timeout
+        )
+        cache_n, prompt_n, prompt_tokens, prompt_ms, predicted_n = extract_metrics(
+            follow_data if isinstance(follow_data, dict) else {}
+        )
+        tolerance = max(8, math.ceil(expected * 0.02))
+        verified = cache_n is not None and int(cache_n) >= expected - tolerance
+        ineffective = cache_n is not None and not verified
+        return {
+            "slot": slot_id,
+            "expected": expected,
+            "cache_n": cache_n,
+            "prompt_n": prompt_n,
+            "prompt_tokens": prompt_tokens,
+            "prompt_ms": prompt_ms,
+            "predicted_n": predicted_n,
+            "verified": verified,
+            "ineffective": ineffective,
+            "save_ms": save_ms,
+            "restore_ms": restore_ms,
+            "snapshot_bytes": snapshot_bytes,
+        }
+    finally:
+        try:
+            upstream.erase_slot(slot_id)
+        except UpstreamError:
+            pass
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
 def cmd_doctor(args) -> int:
     failures = 0
     warnings = 0
@@ -348,6 +488,36 @@ def cmd_doctor(args) -> int:
             warn("less than 2 GB free for KV snapshots")
     except OSError as exc:
         warn(f"could not read disk usage: {exc}")
+
+    if slots and not args.no_probe_restore:
+        upstream.timeout = max(upstream.timeout, 60.0)
+        try:
+            result = _doctor_probe(upstream, engine_dir, props, slots)
+        except UpstreamError as exc:
+            fail(f"restore probe: {exc}")
+        else:
+            if result.get("skipped"):
+                warn(f"restore probe skipped: {result['skipped']}")
+            elif result.get("verified"):
+                ok(
+                    f"restore probe verified on slot {result['slot']}: "
+                    f"reused {result['cache_n']} of expected {result['expected']} tokens "
+                    f"(save {result['save_ms']:.0f} ms, restore {result['restore_ms']:.0f} ms, "
+                    f"snapshot {human_bytes(result['snapshot_bytes'])})"
+                )
+            elif result.get("cache_n") is None:
+                warn(
+                    f"restore probe could not verify slot {result['slot']}: "
+                    "engine did not report cache_n/prompt_n timings"
+                )
+            else:
+                warn(
+                    f"restore probe ineffective on slot {result['slot']}: "
+                    f"engine reported cache_n={result['cache_n']} vs expected "
+                    f"{result['expected']} tokens. WarmCtx will treat restores as ineffective "
+                    "and quarantine after repeated failures; hybrid/SWA engines often behave "
+                    "this way."
+                )
 
     print(
         "       note: llama-server does not expose --slot-save-path over HTTP; "
@@ -584,6 +754,11 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--cache-dir", default=os.environ.get("WARMCTX_CACHE_DIR", "~/.warmctx"))
     doctor.add_argument("--engine-cache-dir", default=None)
     doctor.add_argument("--upstream-api-key", default=None)
+    doctor.add_argument(
+        "--no-probe-restore",
+        action="store_true",
+        help="skip the save/restore verification probe (probe is enabled by default)",
+    )
 
     stats = sub.add_parser("stats", help="show live cache statistics")
     stats.add_argument("--url", default="http://127.0.0.1:8737")

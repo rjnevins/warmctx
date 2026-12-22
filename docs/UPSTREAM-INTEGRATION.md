@@ -75,6 +75,13 @@ The server has grown a real prompt-cache/slot-scheduler subsystem. The relevant 
   too. This is a small, additive server change; it should be proposed upstream before WarmCtx
   depends on it.
 
+  **Submitted upstream:** [`ggml-org/llama.cpp#35570`](https://github.com/ggml-org/llama.cpp/pull/35570)
+  (2026-12-22) adds `slot_save_path`, `prompt_cache` (`ram_mib`, `ram_explicit`, `disk_path`,
+  `disk_max_size_mib`, `disk_min_tokens`), `slot_prompt_similarity`, `kv_unified`,
+  `kv_unified_per_slot`, and `cache_idle_slots` to `GET /props`, populated from effective runtime
+  params. Verified locally against a built `6a72ead` server: `/props` returned the configured
+  slot-save path and cache-disk settings.
+
 **Build bet for llama.cpp:** v0.2 hardening lives in WarmCtx (see §3); the only upstream code bet is a
 small `/props` capability patch, not a cache rewrite.
 
@@ -154,7 +161,9 @@ closest existing implementation of the missing layer.
    caps, snapshot forking, Prometheus metrics, tests. This is implemented in this repository and
    requires no engine fork.
 2. **Propose llama.cpp `/props` capability fields upstream** (small additive patch) so `doctor` and
-   other supervisors can stop guessing the snapshot directory and cache configuration.
+   other supervisors can stop guessing the snapshot directory and cache configuration. Submitted as
+   [`ggml-org/llama.cpp#35570`](https://github.com/ggml-org/llama.cpp/pull/35570); WarmCtx's `doctor`
+   restore probe works without waiting for it.
 3. **Benchmark WarmCtx snapshots against upstream `--cache-disk`** on the same workload before
    deciding whether `--cache-disk` should become an optional WarmCtx backend.
 4. **vLLM:** do not write a connector now. If a GPU host becomes available, prototype the external

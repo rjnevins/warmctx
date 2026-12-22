@@ -38,6 +38,7 @@ WarmCtx is an OpenAI-compatible proxy in front of unmodified llama-server:
 - a new session can reuse the deepest shared prefix from another parked session
 - busy slots queue; idle slots are LRU-evicted
 - repeated ineffective restores auto-quarantine the session; snapshots support TTL, size caps, and forking
+- `warmctx doctor` probes save/restore behavior and warns when an engine silently re-prefills (hybrid/SWA)
 - Prometheus metrics expose verified hits, ineffective restores, tokens, and slot/session state
 
 **4/6**
@@ -119,7 +120,7 @@ sessions of ~8,700 tokens each on a single slot:
 A 200K-token session is still unmeasured. At this model's KV size, one 200K snapshot is roughly
 27 GB, and restore becomes I/O-bound rather than instant; prefill is still minutes, so the gap
 should widen, but I want real numbers from bigger hardware before claiming it. Hybrid and
-sliding-window models need their own validation. WarmCtx is v0.1 and llama-server-only today.
+sliding-window models need their own validation. WarmCtx is v0.2.1 and llama-server-only today.
 
 **Why open source**
 
