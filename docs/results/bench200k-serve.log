@@ -1,0 +1,10 @@
+2026-12-22 18:21:57,502 INFO warmctx: managed llama-server ready (log: /home/rj/warmctx-bench/cache/llama-server.log)
+2026-12-22 18:21:57,515 INFO warmctx: connected to http://127.0.0.1:18751 | model=/opt/models/Qwen3-VL-8B-Instruct-Q4_K_M/Qwen3VL-8B-Instruct-Q4_K_M.gguf | build=b1-d812350 | slots=1 | cache_dir=/home/rj/warmctx-bench/cache | engine_dir=/home/rj/warmctx-bench/cache/engine
+2026-12-22 18:21:57,516 INFO warmctx: WarmCtx 0.2.1 listening on http://127.0.0.1:18750/v1 -> http://127.0.0.1:18751
+2026-12-22 18:21:57,517 INFO warmctx: session headers: X-WarmCtx-Session, X-Session-ID, X-Conversation-ID (or automatic first-user-message key)
+2026-12-22 18:21:57,517 INFO warmctx: slots=1 per_slot_ctx=204800 disk_cap=50 GB
+2026-12-22 19:02:18,362 INFO warmctx: session=S1 plan=cold expected=0 reused=0 verified=False prompt=198505 prefill_ms=2326301.4 restore_ms=0.0 wall_ms=2327123 ttft_ms=2326610.1
+2026-12-22 19:02:20,428 INFO warmctx: session=S2 plan=cold expected=0 reused=7 verified=False prompt=1387 prefill_ms=1837.7 restore_ms=0.0 wall_ms=17573 ttft_ms=17378.8
+2026-12-22 19:02:39,954 INFO warmctx: session=S1 plan=restore expected=198505 reused=198508 verified=True prompt=198527 prefill_ms=1410.2 restore_ms=6619.4 wall_ms=9058 ttft_ms=8312.6
+2026-12-22 19:02:40,232 INFO warmctx: session=S2 plan=restore expected=1387 reused=1394 verified=True prompt=1413 prefill_ms=117.5 restore_ms=46.5 wall_ms=10738 ttft_ms=10655.6
+2026-12-22 19:05:56,502 INFO warmctx: shutting down

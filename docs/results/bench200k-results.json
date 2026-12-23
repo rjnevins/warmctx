@@ -1,0 +1,94 @@
+{
+  "url": "http://127.0.0.1:18750",
+  "sessions": 2,
+  "chunks": [
+    4000,
+    30
+  ],
+  "repeat": 1,
+  "max_tokens": 8,
+  "cold": {
+    "count": 2,
+    "median_wall_ms": 1172350.4,
+    "median_ttft_ms": 1171997.1,
+    "median_prompt_tokens": 99946.0,
+    "plans": {
+      "cold": 2
+    }
+  },
+  "warm": {
+    "count": 2,
+    "median_wall_ms": 9903.3,
+    "median_ttft_ms": 9489.3,
+    "median_prompt_tokens": 99970.0,
+    "median_cached_tokens": 99951.0,
+    "median_reuse_percent": 100.0,
+    "plans": {
+      "restore": 2
+    },
+    "wall_speedup": 118.4,
+    "ttft_speedup": 123.5
+  },
+  "turns": [
+    {
+      "session": "S1",
+      "phase": "cold",
+      "plan": "cold",
+      "status": 200,
+      "wall_ms": 2327126.6040080083,
+      "ttft_ms": 2326613.922185003,
+      "prompt_tokens": 198505,
+      "cached_tokens": 0,
+      "prompt_n": 198505,
+      "prompt_ms": 2326301.423,
+      "expected_tokens": 0,
+      "verified_header": null,
+      "reply": "ALPHA ALPHA"
+    },
+    {
+      "session": "S2",
+      "phase": "cold",
+      "plan": "cold",
+      "status": 200,
+      "wall_ms": 17574.286346003646,
+      "ttft_ms": 17380.223147993092,
+      "prompt_tokens": 1387,
+      "cached_tokens": 7,
+      "prompt_n": 1380,
+      "prompt_ms": 1837.663,
+      "expected_tokens": 0,
+      "verified_header": null,
+      "reply": "BRAVO\nBRAVO"
+    },
+    {
+      "session": "S1",
+      "phase": "warm",
+      "plan": "restore",
+      "status": 200,
+      "wall_ms": 9067.025443990133,
+      "ttft_ms": 8321.610651997617,
+      "prompt_tokens": 198527,
+      "cached_tokens": 198508,
+      "prompt_n": 19,
+      "prompt_ms": 1410.232,
+      "expected_tokens": 198505,
+      "verified_header": null,
+      "reply": "ALPHA"
+    },
+    {
+      "session": "S2",
+      "phase": "warm",
+      "plan": "restore",
+      "status": 200,
+      "wall_ms": 10739.521700990736,
+      "ttft_ms": 10657.001938001486,
+      "prompt_tokens": 1413,
+      "cached_tokens": 1394,
+      "prompt_n": 19,
+      "prompt_ms": 117.463,
+      "expected_tokens": 1387,
+      "verified_header": null,
+      "reply": "BRAVO"
+    }
+  ]
+}

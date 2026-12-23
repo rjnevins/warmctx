@@ -141,6 +141,14 @@ closest existing implementation of the missing layer.
   positioned as complementary to `cache-aware-vllm-proxy` rather than a rewrite. WarmCtx's shared
   value would be one session-identity/verification model across llama.cpp and vLLM.
 
+  **Prototype status (2026-12-22):** a dependency-free `SessionKVTracker` (BlockStored/BlockRemoved/
+  AllBlocksCleared), WarmCtx-compatible verified-hit classifier, and simple admission policy were
+  prototyped in `~/Projects/warmctx-research/vllm-sidecar/` with 8 passing unit tests using fake
+  events. Live GPU validation on Halo1 is blocked: the installed pipx vLLM is 0.24.0 with a CUDA
+  torch build (`2.11.0+cu130`) that cannot run on the AMD GPU, and installing the ROCm vLLM 0.35.0
+  wheel (`vllm==0.35.0+rocm101`) fails because its required `amd-quark==0.12.post1` dependency is
+  not available in the ROCm wheel index or PyPI (available versions include 0.13/0.14).
+
 ---
 
 ## 3. Capability matrix and decision

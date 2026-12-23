@@ -1,7 +1,8 @@
 # Benchmarks
 
-All numbers here were measured on the repository author's Mac16 host on 2026-12-20 with WarmCtx
-v0.1.0. They are single runs unless noted, not a multi-host study. Raw turn data is included below
+Results 1–2 were measured on the repository author's Mac16 host on 2026-12-20 with WarmCtx v0.1.0.
+Result 3 was measured on Halo1 (AMD Strix Halo, 125 GiB unified memory) on 2026-12-22 with WarmCtx
+v0.2.1. They are single runs unless noted, not a multi-host study. Raw turn data is included below
 so you can judge the variance yourself.
 
 ## Environment
@@ -166,11 +167,70 @@ with the resident service unloaded and restored afterward. The benchmark harness
 per-session chunk counts (`--chunks 4000,30`), so that rerun is a single command when such a window
 exists.
 
+## Result 3 — ~198K-token session on Strix Halo (Halo1)
+
+Command:
+
+```bash
+python3 -m warmctx serve \
+  --model /opt/models/Qwen3-VL-8B-Instruct-Q4_K_M/Qwen3VL-8B-Instruct-Q4_K_M.gguf \
+  --llama-server /home/rj/.local/opt/llama.cpp/v0.6.0/build-vulkan/bin/llama-server \
+  --ctx 204800 --slots 1 --port 18750 --upstream-port 18751 \
+  --cache-dir /home/rj/warmctx-bench/cache \
+  --engine-cache-dir /home/rj/warmctx-bench/cache/engine \
+  --max-cache-gb 50 -- --no-mmproj -ctk q8_0 -ctv q8_0 -fa on --no-warmup
+
+python3 scripts/bench_sessions.py \
+  --url http://127.0.0.1:18750 --sessions 2 --chunks 4000,30 --repeat 1 \
+  --max-tokens 8 --timeout 3600 --out results.json
+```
+
+### Environment
+
+| | |
+|---|---|
+| Host | Halo1, AMD Ryzen AI Max+ 395 (Strix Halo), 125 GiB unified memory, Linux 7.3.4+rex-amd64 |
+| Engine | llama-server 0.6.0-dev, build d812350 (`b1-d812350`), Vulkan/RADV |
+| Model | Qwen3-VL-8B-Instruct Q4_K_M, 4.7 GB, text-only (`--no-mmproj`) |
+| Proxy | WarmCtx v0.2.1, Python 3.13.5 |
+| Mode | managed, one slot, `--ctx 204800`, `--cache-ram 0`, `--no-kv-unified`, `--slot-save-path`, q8_0 K/V, `-fa on`, `--no-warmup` |
+| Load | production `maya-deepseek` front was resident on Halo1; GTT reached ~105 GiB during the run |
+
+### Per-turn data
+
+| Turn | Phase | Plan | Wall (ms) | TTFT (ms) | Prompt tokens | Cached | Expected (`cache_n` plan) | Computed (`prompt_n`) | Engine `prompt_ms` | Verified |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| S1 | cold | cold | 2,327,126.6 | 2,326,613.9 | 198,505 | 0 | 0 | 198,505 | 2,326,301.4 | n/a |
+| S2 | cold | cold | 17,574.3 | 17,380.2 | 1,387 | 7 | 0 | 1,380 | 1,837.7 | n/a |
+| S1 | warm | restore | 9,067.0 | 8,321.6 | 198,527 | 198,508 | 198,505 | 19 | 1,410.2 | yes |
+| S2 | warm | restore | 10,739.5 | 10,657.0 | 1,413 | 1,394 | 1,387 | 19 | 117.5 | yes |
+
+WarmCtx stats after the run: **2 verified hits, 0 partial, 0 ineffective restores, 2 misses,
+0 unverified**; restore total 6.67 s (S1 restore 6.62 s, S2 restore 46.5 ms); snapshot disk
+15.67 GB total (S1 15.56 GB, S2 0.11 GB); save total 26.0 s post-response.
+
+### Summary
+
+- **S1 (~198K tokens):** cold wall 2,327.1 s / TTFT 2,326.6 s → warm wall 9.07 s / TTFT 8.32 s;
+  **256.6× wall speedup, 279.6× TTFT speedup**, **99.99% prompt reuse**, restore verified.
+- **S2 (~1.4K tokens):** cold wall 17.57 s / TTFT 17.38 s → warm wall 10.74 s / TTFT 10.66 s;
+  **1.64× wall speedup, 1.63× TTFT speedup**, 98.66% reuse, restore verified. The small session's
+  warm wall includes waiting behind S1's post-response snapshot save.
+- Benchmark summary medians for two sessions: cold median wall 1,172.4 s / TTFT 1,172.0 s; warm
+  median wall 9.90 s / TTFT 9.49 s; summary speedup 118.4× wall / 123.5× TTFT. With only two
+  sessions the median is the average of the two, so the per-session S1 numbers above are the
+  meaningful 200K result.
+- Cold prefill for S1 averaged **85.3 tok/s** and slowed from ~628 tok/s early to ~86 tok/s near
+  the end as context grew. Snapshot restore for S1 took **6.62 s** for a 15.56 GB snapshot.
+
+Raw results: [`results/bench200k-results.json`](results/bench200k-results.json); proxy log:
+[`results/bench200k-serve.log`](results/bench200k-serve.log).
+
 ## Caveats
 
-- **Single host, single run per configuration.** No confidence intervals; Apple M4 prompt processing
-  speed can vary with thermal state and competing services. The two runs are consistent in shape,
-  not a statistical study.
+- **Single host, single run per configuration.** No confidence intervals; prompt processing speed
+  can vary with thermal state and competing services. The runs are consistent in shape, not a
+  statistical study.
 - **Warm OS page cache.** Snapshot restores read recently written files, so restore time reflects
   page-cache/SSD behavior, not a cold reboot. A restore after reboot may be slower.
 - **Short answers.** `max_tokens=8` makes prefill dominate wall time, which is the point. With
@@ -181,11 +241,15 @@ exists.
   cheaper restores and more sessions per GB.
 - **Single slot.** These runs test explicit park/restore switching, not concurrent multi-slot
   decoding (covered by unit tests with a fake server, not benchmarked on GPU here).
-- **Not tested at 200K contexts.** The Mac48 ~195K attempt above did not complete (Metal compute
-  error under memory pressure alongside a resident 35B model). At this model's F16 KV size, 200K
-  tokens would be ~27 GB per snapshot; at q4_0 KV it was still too much for the 48 GB host with
-  qwen4 resident. Prefill would be minutes; restore would be I/O-bound. Do not quote 25× at 200K
-  without measuring on a host with enough memory.
+- **200K-class context is now measured on Strix Halo, not on Mac48.** Result 3 above completed a
+  ~198K-token session on Halo1 with Qwen3-VL-8B-Instruct and q8_0 KV. The Mac48 ~195K attempt did
+  not complete (Metal compute error under memory pressure alongside a resident 35B model). Do not
+  generalize the 256× S1 speedup to other models/hosts: snapshot size, prefill speed, restore I/O,
+  and concurrent load all change the ratio. The S1 snapshot was 15.56 GB; restore was 6.62 s.
+- **Concurrent production service.** A `maya-deepseek` front was resident on Halo1 during Result 3;
+  GTT usage reached ~105 GiB and the benchmark completed. Separately, the production front's
+  Halo2-part link timed out during a concurrent request because Halo2 solo and the production
+  pair are mutually exclusive; that is an operational caveat, not a benchmark failure.
 - **Not a correctness or quality benchmark.** Temperature is 0 and replies are checked to be
   non-empty; WarmCtx verifies token reuse counts, not answer quality. llama.cpp prompt caching can
   change logits slightly relative to a cold prefill (batch-size rounding), as documented by

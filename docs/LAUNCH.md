@@ -59,17 +59,27 @@ First benchmark, measured on an M4 / 16 GB Mac:
 - 24.9× faster TTFT, 23.1× faster wall
 - 99.8% of prompt tokens reused; 6/6 warm restores verified; 0 ineffective
 
+Then a 200K-class run on Strix Halo (AMD Ryzen AI Max+ 395, 125 GiB unified memory):
+
+- One ~198K-token session + one small session, 1 slot, Qwen3-VL-8B-Instruct, q8_0 KV
+- Cold ~198K session: 2,327.1 s wall / 2,326.6 s TTFT
+- Warm return: 9.07 s wall / 8.32 s TTFT
+- **256.6× wall / 279.6× TTFT speedup**, 99.99% prompt reuse, restore verified
+- Snapshot: 15.56 GB; restore: 6.62 s
+
 Full methodology + raw data: https://github.com/rjnevins/warmctx/blob/main/docs/BENCHMARKS.md
 
 **6/6**
 
 Honest limits:
-- I haven't measured a 200K session yet. At ~134 KB/token for this 4B model, one 200K snapshot is
-  ~27 GB. The benchmark script is in the repo; I'd love reports from bigger GPUs / unified-memory
-  boxes.
-- llama-server only right now (vLLM adapter is on the roadmap).
+- The Mac48 ~195K attempt failed under memory pressure alongside a resident 35B model; the Strix
+  Halo run above is the valid 200K-class result. Don't generalize the ratio to other models/hosts.
+- Hybrid and sliding-window models need their own validation; `warmctx doctor` now probes restore
+  behavior and warns on low-yield engines.
+- llama-server only right now; the vLLM policy sidecar is prototyped but live GPU validation is
+  pending a ROCm vLLM install.
 
-If you run local agents and want to help test, break it, or sponsor the 200K + hybrid-model work,
+If you run local agents and want to help test, break it, or sponsor the hybrid-model + vLLM work,
 reply or DM. PRs/issues welcome.
 
 ---
@@ -105,7 +115,7 @@ llama-server with known-good flags) or attach it to a server you already run.
 
 Install from PyPI: `pipx install warmctx` (or `uv tool install warmctx`).
 
-**First measured result**
+**Measured results**
 
 On an Apple M4 with 16 GB unified memory, running Qwen3-VL-4B-Instruct Q4 with three independent
 sessions of ~8,700 tokens each on a single slot:
@@ -115,12 +125,21 @@ sessions of ~8,700 tokens each on a single slot:
 - 24.9× faster TTFT, 23.1× faster wall
 - 99.8% of prompt tokens reused; all 6 warm restores verified; 0 ineffective
 
+On Strix Halo (AMD Ryzen AI Max+ 395, 125 GiB unified memory), one ~198K-token session plus one
+small session, Qwen3-VL-8B-Instruct Q4 with q8_0 KV:
+
+- Cold ~198K session: 2,327.1 s wall / 2,326.6 s TTFT
+- Warm return: 9.07 s wall / 8.32 s TTFT
+- 256.6× wall / 279.6× TTFT speedup; 99.99% prompt reuse; restore verified
+- 15.56 GB snapshot restored in 6.62 s
+
 **What I'm honest about**
 
-A 200K-token session is still unmeasured. At this model's KV size, one 200K snapshot is roughly
-27 GB, and restore becomes I/O-bound rather than instant; prefill is still minutes, so the gap
-should widen, but I want real numbers from bigger hardware before claiming it. Hybrid and
-sliding-window models need their own validation. WarmCtx is v0.2.1 and llama-server-only today.
+The Mac48 ~195K attempt failed under memory pressure alongside a resident 35B model; the Strix
+Halo run is the valid 200K-class result. Don't generalize the ratio to other models/hosts: snapshot
+size, prefill speed, restore I/O, and concurrent load all change it. Hybrid and sliding-window
+models need their own validation. WarmCtx is v0.2.1 and llama-server-only today; the vLLM policy
+sidecar is prototyped but live GPU validation is pending a ROCm vLLM install.
 
 **Why open source**
 
