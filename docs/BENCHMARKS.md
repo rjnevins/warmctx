@@ -1,9 +1,9 @@
 # Benchmarks
 
 Results 1–2 were measured on the repository author's Mac16 host on 2026-12-20 with WarmCtx v0.1.0.
-Result 3 was measured on Halo1 (AMD Strix Halo, 125 GiB unified memory) on 2026-12-22 with WarmCtx
-v0.2.1. They are single runs unless noted, not a multi-host study. Raw turn data is included below
-so you can judge the variance yourself.
+Results 3–4 were measured on Halo1 (AMD Strix Halo, 125 GiB unified memory) on 2026-12-22 with
+WarmCtx v0.2.1. They are single runs unless noted, not a multi-host study. Raw turn data is included
+below so you can judge the variance yourself.
 
 ## Environment
 
@@ -225,6 +225,64 @@ WarmCtx stats after the run: **2 verified hits, 0 partial, 0 ineffective restore
 
 Raw results: [`results/bench200k-results.json`](results/bench200k-results.json); proxy log:
 [`results/bench200k-serve.log`](results/bench200k-serve.log).
+
+## Result 4 — ~8.7K-token sessions on Strix Halo (Halo1)
+
+A repeat of Result 1's configuration on Halo1, with WarmCtx v0.2.1 in attach mode against a
+Vulkan llama-server and the production `maya-deepseek` front resident.
+
+Command:
+
+```bash
+# llama-server upstream
+llama-server --model /opt/models/Qwen3-VL-8B-Instruct-Q4_K_M/Qwen3VL-8B-Instruct-Q4_K_M.gguf \
+  -c 12288 --port 18751 --cache-ram 0 --no-kv-unified \
+  --slot-save-path /home/rj/warmctx-test/cache/engine --parallel 1 \
+  --no-mmproj -ctk q8_0 -ctv q8_0 -fa on --no-warmup
+
+# WarmCtx attach-mode proxy
+warmctx serve --upstream http://127.0.0.1:18751 --slots 1 --port 18750 \
+  --cache-dir /home/rj/warmctx-test/cache \
+  --engine-cache-dir /home/rj/warmctx-test/cache/engine --max-cache-gb 10
+
+python3 scripts/bench_sessions.py --url http://127.0.0.1:18750 \
+  --sessions 3 --chunks 180 --repeat 2 --max-tokens 8 --timeout 600 --out results.json
+```
+
+### Environment
+
+| | |
+|---|---|
+| Host | Halo1, AMD Ryzen AI Max+ 395 (Strix Halo), 125 GiB unified memory |
+| Engine | llama-server 0.6.0-dev, build d812350 (`b1-d812350`), Vulkan/RADV |
+| Model | Qwen3-VL-8B-Instruct Q4_K_M, 4.7 GB, text-only (`--no-mmproj`) |
+| Proxy | WarmCtx v0.2.1, Python 3.13.5, attach mode |
+| Mode | one slot, `-c 12288`, `--cache-ram 0`, `--no-kv-unified`, `--slot-save-path`, q8_0 K/V, `-fa on`, `--no-warmup` |
+| Load | production `maya-deepseek` front resident on Halo1 |
+
+### Per-turn data
+
+| Turn | Phase | Plan | Wall (ms) | TTFT (ms) | Prompt tokens | Cached | Expected (`cache_n` plan) | Computed (`prompt_n`) | Verified |
+|---|---|---|---:|---:|---:|---:|---:|---:|---|
+| S1 | cold | cold | 15,043.2 | 14,844.6 | 7,785 | 0 | 0 | 7,785 | n/a |
+| S2 | cold | cold | 16,710.3 | 16,416.1 | 8,687 | 7 | 0 | 8,680 | n/a |
+| S3 | cold | cold | 19,899.1 | 19,598.8 | 9,229 | 7 | 0 | 9,222 | n/a |
+| S1 | warm 1 | restore | 1,091.2 | 1,005.9 | 7,809 | 7,790 | 7,785 | 19 | yes |
+| S2 | warm 1 | restore | 2,040.8 | 1,914.8 | 8,713 | 8,694 | 8,687 | 19 | yes |
+| S3 | warm 1 | restore | 775.9 | 635.2 | 9,255 | 9,236 | 9,229 | 19 | yes |
+| S1 | warm 2 | restore | 508.4 | 434.7 | 7,830 | 7,811 | 7,809 | 19 | yes |
+| S2 | warm 2 | restore | 466.1 | 341.0 | 8,735 | 8,716 | 8,713 | 19 | yes |
+| S3 | warm 2 | restore | 1,254.5 | 1,127.2 | 9,277 | 9,258 | 9,255 | 19 | yes |
+
+### Summary
+
+- Cold median wall 16,710 ms / TTFT 16,416 ms; warm median wall 934 ms / TTFT 821 ms.
+- **17.9× wall speedup, 20.0× TTFT speedup, 99.8% prompt reuse**; 6 restore plans, all verified.
+- WarmCtx stats after the run: **6 verified hits, 0 partial, 0 ineffective restores, 3 misses,
+  0 unverified**, 9 completed requests; restore total 348 ms (avg 58 ms), save total 4.85 s,
+  9 snapshots saved, cache disk 2.03 GB across 3 sessions.
+- Raw results: [`results/bench-halo1-8k-results.json`](results/bench-halo1-8k-results.json);
+  proxy log: [`results/bench-halo1-8k-serve.log`](results/bench-halo1-8k-serve.log).
 
 ## Caveats
 

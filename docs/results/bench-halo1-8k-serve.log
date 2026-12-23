@@ -1,0 +1,36 @@
+2026-12-22 22:07:13,016 INFO warmctx: connected to http://127.0.0.1:18751 | model=/opt/models/Qwen3-VL-8B-Instruct-Q4_K_M/Qwen3VL-8B-Instruct-Q4_K_M.gguf | build=b1-d812350 | slots=1 | cache_dir=/home/rj/warmctx-test/cache | engine_dir=/home/rj/warmctx-test/cache/engine
+2026-12-22 22:07:13,017 INFO warmctx: WarmCtx 0.2.1 listening on http://127.0.0.1:18750/v1 -> http://127.0.0.1:18751
+2026-12-22 22:07:13,017 INFO warmctx: session headers: X-WarmCtx-Session, X-Session-ID, X-Conversation-ID (or automatic first-user-message key)
+2026-12-22 22:07:13,017 INFO warmctx: slots=1 per_slot_ctx=12288 disk_cap=10 GB
+2026-12-22 22:07:59,451 INFO warmctx: session=S1 plan=cold expected=0 reused=0 verified=False prompt=7785 prefill_ms=14797.1 restore_ms=0.0 wall_ms=15040 ttft_ms=14840.8
+2026-12-22 22:08:16,499 INFO warmctx: session=S2 plan=cold expected=0 reused=7 verified=False prompt=8687 prefill_ms=16292.5 restore_ms=0.0 wall_ms=16708 ttft_ms=16414.0
+2026-12-22 22:08:36,779 INFO warmctx: session=S3 plan=cold expected=0 reused=7 verified=False prompt=9229 prefill_ms=19146.1 restore_ms=0.0 wall_ms=19897 ttft_ms=19596.8
+2026-12-22 22:08:38,729 INFO warmctx: session=S1 plan=restore expected=7785 reused=7790 verified=True prompt=7809 prefill_ms=120.6 restore_ms=53.8 wall_ms=1090 ttft_ms=1004.2
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 41010)
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/socketserver.py", line 766, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/usr/lib/python3.13/http/server.py", line 438, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.13/http/server.py", line 404, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/usr/lib/python3.13/socket.py", line 719, in readinto
+    return self._sock.recv_into(b)
+           ~~~~~~~~~~~~~~~~~~~~^^^
+ConnectionResetError: [Errno 104] Connection reset by peer
+----------------------------------------
+2026-12-22 22:08:39,476 INFO warmctx: session=S2 plan=restore expected=8687 reused=8694 verified=True prompt=8713 prefill_ms=174.5 restore_ms=50.6 wall_ms=2039 ttft_ms=1912.9
+2026-12-22 22:08:40,065 INFO warmctx: session=S3 plan=restore expected=9229 reused=9236 verified=True prompt=9255 prefill_ms=173.0 restore_ms=66.6 wall_ms=774 ttft_ms=633.1
+2026-12-22 22:08:40,488 INFO warmctx: session=S1 plan=restore expected=7809 reused=7811 verified=True prompt=7830 prefill_ms=176.1 restore_ms=51.5 wall_ms=507 ttft_ms=432.7
+2026-12-22 22:08:41,725 INFO warmctx: session=S2 plan=restore expected=8713 reused=8716 verified=True prompt=8735 prefill_ms=141.2 restore_ms=73.5 wall_ms=465 ttft_ms=339.4
+2026-12-22 22:08:42,363 INFO warmctx: session=S3 plan=restore expected=9255 reused=9258 verified=True prompt=9277 prefill_ms=183.0 restore_ms=52.4 wall_ms=1253 ttft_ms=1125.6

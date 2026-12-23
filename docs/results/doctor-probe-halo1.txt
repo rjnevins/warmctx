@@ -1,0 +1,12 @@
+[ok]   Python 3.13.5
+[ok]   /props reachable at http://127.0.0.1:18751
+[ok]   /slots reachable (1 slot(s))
+[ok]   model: /opt/models/Qwen3-VL-8B-Instruct-Q4_K_M/Qwen3VL-8B-Instruct-Q4_K_M.gguf | build: b1-d812350
+       slot 0: n_ctx=12288 processing=False
+[ok]   slot count matches
+[ok]   engine cache dir is writable: /home/rj/warmctx-test/cache/engine
+[ok]   free disk: 635.6 GB on the snapshot volume (snapshots can be large: ~50-150 KB/token for dense models)
+[ok]   restore probe verified on slot 0: reused 1606 of expected 1606 tokens (save 31 ms, restore 15 ms, snapshot 120.0 MB)
+       note: llama-server does not expose --slot-save-path over HTTP; make sure it equals /home/rj/warmctx-test/cache/engine
+       recommended server flags: --slots --slot-save-path <engine_dir> --cache-ram 0 -np <N> -c <ctx*N> -no-kvu
+       sessions: 0 failure(s), 0 warning(s)
