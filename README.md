@@ -418,8 +418,8 @@ in [`docs/UPSTREAM-INTEGRATION.md`](docs/UPSTREAM-INTEGRATION.md).
       speedup, verified restore, 15.56 GB snapshot — see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 - [ ] vLLM policy sidecar (KV events + session admission + verified reuse), not a connector — see
       [`docs/UPSTREAM-INTEGRATION.md`](docs/UPSTREAM-INTEGRATION.md). Prototype tracker/verifier
-      tested with fake events; live GPU validation blocked on ROCm vLLM install (amd-quark dependency
-      unavailable).
+      validated live on Halo1 with ROCm vLLM 0.35.0 and Qwen3-0.6B (10 unit tests pass); still
+      research-only, not part of the published WarmCtx package.
 - [x] Propose llama.cpp `/props` capability discovery upstream (slot-save path/cache configuration):
       submitted as [`ggml-org/llama.cpp#35570`](https://github.com/ggml-org/llama.cpp/pull/35570).
 - [ ] Benchmark WarmCtx snapshots against upstream llama.cpp `--cache-disk`.

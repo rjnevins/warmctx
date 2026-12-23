@@ -143,11 +143,22 @@ closest existing implementation of the missing layer.
 
   **Prototype status (2026-12-22):** a dependency-free `SessionKVTracker` (BlockStored/BlockRemoved/
   AllBlocksCleared), WarmCtx-compatible verified-hit classifier, and simple admission policy were
-  prototyped in `~/Projects/warmctx-research/vllm-sidecar/` with 8 passing unit tests using fake
-  events. Live GPU validation on Halo1 is blocked: the installed pipx vLLM is 0.24.0 with a CUDA
-  torch build (`2.11.0+cu130`) that cannot run on the AMD GPU, and installing the ROCm vLLM 0.35.0
-  wheel (`vllm==0.35.0+rocm101`) fails because its required `amd-quark==0.12.post1` dependency is
-  not available in the ROCm wheel index or PyPI (available versions include 0.13/0.14).
+  prototyped in `~/Projects/warmctx-research/vllm-sidecar/` and validated live on Halo1 with ROCm
+  vLLM 0.35.0. The ROCm install needed Python 3.14 (the wheel is cp314-only), ROCm torch 2.13.0
+  plus `amd-torch-device-gfx1151`/`gfx115x` device packages for Strix Halo, and `amd-quark==0.14`
+  (the pinned `0.12.post1` does not support Python 3.14). Live validation used Qwen3-0.6B with
+  `--enable-prompt-tokens-details` and `--kv-events-config` publishing to ZMQ port 5557:
+  - Observed `BlockStored` for session `live-sidecar`: 4 blocks, 64 tokens, block_size 16.
+  - Tracker snapshot: resident_tokens 64, resident_blocks 4, stores 1, removals 0, missed 0.
+  - Second request reported cached_tokens 64 of 74 prompt tokens; block-aligned cacheable prefix
+    was 64, so the verified-hit classifier returned verified and admission returned `fits`.
+  - Prototype fixes found during live validation: multi-block events share one token_ids span
+    (not one token list per block), and verification must compare cached_tokens against the
+    block-aligned cacheable prefix (vLLM only caches full blocks). 10 unit tests pass.
+  - Caveat: vLLM's OpenAI responses only expose `prompt_tokens_details.cached_tokens` when
+    `--enable-prompt-tokens-details` is enabled (default false). The GGUF plugin did not support
+    `qwen3_5` model_type in this validation, so live validation used a small HF model.
+  - Raw live result: [`results/vllm-sidecar-live.json`](results/vllm-sidecar-live.json).
 
 ---
 

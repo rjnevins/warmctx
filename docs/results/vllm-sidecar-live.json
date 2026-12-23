@@ -1,0 +1,47 @@
+{
+  "host": "Halo1",
+  "date": "2026-12-22",
+  "engine": "vLLM 0.35.0+rocm101",
+  "model": "Qwen/Qwen3-0.6B",
+  "flags": {
+    "enable_prompt_tokens_details": true,
+    "kv_events_config": {
+      "enable_kv_cache_events": true,
+      "publisher": "zmq",
+      "endpoint": "tcp://*:5557"
+    }
+  },
+  "session_id": "live-sidecar",
+  "expected_prefix_tokens": 74,
+  "prompt_tokens": 74,
+  "cached_tokens": 64,
+  "block_size": 16,
+  "verify": {
+    "verified": true,
+    "ineffective_restore": false
+  },
+  "tracker": {
+    "live-sidecar": {
+      "resident_tokens": 64,
+      "resident_blocks": 4,
+      "stores": 1,
+      "removals": 0
+    }
+  },
+  "missed_batches": 0,
+  "admission": {
+    "session_id": "live-sidecar",
+    "resident_tokens": 64,
+    "allowed": true,
+    "reason": "fits"
+  },
+  "events": [
+    {
+      "kind": "BlockStored",
+      "session": "live-sidecar",
+      "blocks": 4,
+      "tokens": 64,
+      "block_size": 16
+    }
+  ]
+}
